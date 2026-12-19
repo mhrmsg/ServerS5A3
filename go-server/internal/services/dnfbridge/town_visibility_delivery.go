@@ -93,7 +93,7 @@ func (m *OnlinePlayerManager) ensureVisualViewLocked(id uint16) *townVisualView 
 // 在接收者的城镇事件内处理安装和视觉退场，避免慢速组包与同一观察者的裁剪交错。
 func (s *Service) reconcileTownViewer(v onlinePlayerInfo, frozen []onlinePlayerInfo) error {
 	m := s.onlinePlayers
-	if v.Session == nil {
+	if v.Session == nil || v.Session.isVirtualBot || v.Session.conn == nil {
 		return nil
 	}
 	v.Session.visualReconcileMu.Lock()

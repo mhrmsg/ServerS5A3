@@ -52,7 +52,7 @@ func (s *Service) administrativeCharacterEditStatus(account string, character ui
 		}
 	}
 	// Include bindings from compatibility paths, even if no admission exists.
-	if s.gameSessions[character] != nil {
+	if sess := s.gameSessions[character]; sess != nil && !sess.isVirtualBot {
 		out.Busy = true
 	}
 	for _, session := range s.liveGameSessions {

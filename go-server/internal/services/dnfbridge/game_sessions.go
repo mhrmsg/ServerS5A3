@@ -57,6 +57,9 @@ func (s *Service) bindGameSessionCharacter(session *gameSession, charID uint16) 
 		s.invalidateTownMode0Character(oldID)
 	}
 	if charID != 0 {
+		if !session.isVirtualBot {
+			s.evictVirtualBotForHumanLogin(session.accountID, charID)
+		}
 		s.invalidateTownMode0Character(charID)
 	}
 	resident, residentParty, unlock, current := s.lockCurrentPartyBinding(session, charID)
@@ -500,7 +503,7 @@ func (s *Service) onlineGameSessionCharacterSnapshots() []boundGameSessionCharac
 	defer s.mu.Unlock()
 	recipients := make([]boundGameSessionCharacter, 0, len(s.gameSessions))
 	for id, session := range s.gameSessions {
-		if session != nil && session.selectedCharacterID == id {
+		if session != nil && !session.isVirtualBot && session.selectedCharacterID == id {
 			recipients = append(recipients, boundGameSessionCharacter{session: session, character: id, generation: session.characterGeneration})
 		}
 	}

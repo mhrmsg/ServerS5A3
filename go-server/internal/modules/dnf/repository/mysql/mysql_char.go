@@ -794,7 +794,7 @@ func (s *mysqlCharStore) NextNumericID(ctx context.Context) (int, error) {
 	maxID := 0
 	for _, database := range s.router.writeDBs {
 		table := mysqlTable(database, s.router.tablePrefix, mysqlCharTable)
-		query := "SELECT COALESCE(MAX(CAST(character_id AS UNSIGNED)), 0) FROM " + table
+		query := "SELECT COALESCE(MAX(CAST(character_id AS UNSIGNED)), 0) FROM " + table + " WHERE account_id NOT LIKE '\\_\\_dnf\\_bot\\_%' AND CAST(character_id AS UNSIGNED) < 45000"
 		var value int
 		if err := s.router.db.QueryRowContext(ctx, query).Scan(&value); err != nil {
 			return 0, err

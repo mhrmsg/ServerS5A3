@@ -27,6 +27,16 @@ var (
 )
 
 // CharacterRepository 保存角色基础、数值和位置状态。
+// VirtualBotAccountPrefix marks synthetic server-managed bot accounts (70S2A3 x 90JP
+// town, market, and public disassembler bots). Their character IDs live in a
+// dedicated high band (45001..64999) and must never advance human NextNumericID.
+const VirtualBotAccountPrefix = "__dnf_bot_"
+
+// IsVirtualBotAccount reports whether accountID belongs to the synthetic bot pool.
+func IsVirtualBotAccount(accountID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(accountID), VirtualBotAccountPrefix)
+}
+
 type CharacterRepository interface {
 	db.Store[CharacterRecord]
 	ListByAccount(context.Context, string, int) ([]CharacterRecord, error)

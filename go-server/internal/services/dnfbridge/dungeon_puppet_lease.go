@@ -113,6 +113,7 @@ func (s *Service) recordCurrentDungeonPuppetLease(session *gameSession, opcode u
 		"item_id", fact.ItemID,
 		"apc", apc,
 		"lifetime_ms", lifetime.Milliseconds())
+	s.onBotCompanionSummoned(session, uint32(fact.ItemID), apc)
 }
 
 func (s *Service) activeCurrentDungeonPuppetLease(

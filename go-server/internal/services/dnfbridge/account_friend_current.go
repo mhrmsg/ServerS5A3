@@ -490,7 +490,7 @@ func (s *Service) refreshCurrentAccountFriendOwners(exclude *gameSession, owners
 	var peers []boundGameSessionCharacter
 	s.mu.Lock()
 	for id, session := range s.gameSessions {
-		if session == nil || session == exclude {
+		if session == nil || session == exclude || session.isVirtualBot {
 			continue
 		}
 		if _, ok := allowed[s.accountIDForSession(session)]; ok {
@@ -526,7 +526,7 @@ type accountFriendPresenceKey struct {
 
 func (s *Service) accountFriendPresenceLocked(p *gameSession) accountFriendPresenceKey {
 	return accountFriendPresenceKey{account: s.accountIDForSession(p), character: p.selectedCharacterID,
-		generation: p.characterGeneration, channel: int(p.channel.ID), online: p.selectedCharacterID != 0 && s.gameSessions[p.selectedCharacterID] == p && !p.loginRevoked.Load()}
+		generation: p.characterGeneration, channel: int(p.channel.ID), online: !p.isVirtualBot && p.selectedCharacterID != 0 && s.gameSessions[p.selectedCharacterID] == p && !p.loginRevoked.Load()}
 }
 
 func (s *Service) invalidateAccountFriendPresence(p *gameSession) {

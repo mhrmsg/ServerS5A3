@@ -170,6 +170,7 @@ func (s *Service) handleGameDeleteCharacter(session *gameSession, body []byte) e
 	// Only the successful reply tells the client to compact its vector. On a
 	// failed write keep the old binding, which rejects the now-deleted identity
 	// instead of interpreting an old index as the next surviving character.
+	s.evictVirtualBotForHumanLogin(accountID, uint16(numericCharacterID(target)))
 	s.removeCurrentSelectorRosterCharacter(session, target.CharacterID)
 	if err := s.sendCurrentLevelChallengeSelector(session); err != nil {
 		s.logGameEvent(session, "升级大挑战选角状态暂缓", "error", err, "source", "game-delete-character")

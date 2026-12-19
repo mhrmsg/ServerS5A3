@@ -22,7 +22,7 @@ func (s *Service) administrativeOnlineSnapshot() (*adminapi.OnlineSnapshot, erro
 	s.mu.Lock()
 	out.ObservedAt = time.Now().UTC()
 	for id, session := range s.gameSessions {
-		if session == nil {
+		if session == nil || session.isVirtualBot {
 			continue
 		}
 		if id == 0 || session.selectedCharacterID != id || session.characterGeneration == 0 {

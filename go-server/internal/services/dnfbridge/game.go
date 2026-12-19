@@ -21,6 +21,7 @@ import (
 )
 
 type gameSession struct {
+	isVirtualBot                  bool
 	fameWebLastRequest            time.Time
 	hellPartyRewardDegradedLogged atomic.Bool
 	blackDiamondCoinQueued        atomic.Bool                   // bounded selected-owner delivery event

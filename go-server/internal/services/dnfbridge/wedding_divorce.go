@@ -249,7 +249,7 @@ func (s *Service) reserveCurrentWeddingDivorceDeliveries(source *gameSession, ou
 		}
 		s.mu.Lock()
 		candidates := map[*gameSession]bool{}
-		if current := s.gameSessions[uint16(id)]; current != nil {
+		if current := s.gameSessions[uint16(id)]; current != nil && !current.isVirtualBot {
 			candidates[current] = true
 		}
 		for _, session := range s.liveGameSessions {

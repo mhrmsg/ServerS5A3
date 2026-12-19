@@ -126,6 +126,9 @@ func (s *Service) handleCurrentPeerChat(session *gameSession, typ uint16, body [
 	if !online || selectedCharacterID(targetSession) != request.TargetID {
 		return s.sendGameUpperFailure(session, typ, 1)
 	}
+	if targetSession.isVirtualBot {
+		return s.handleWhisperToVirtualBot(ctx, session, targetSession, typ, request, sourceID, repositories)
+	}
 	// Preserve the existing reply contract for profiles outside the verified
 	// official client. Their NOTI118 route still carries an owner channel.
 	if s.options.currentClientVersion != "official-24.9" && request.MessageType == 0x28 {

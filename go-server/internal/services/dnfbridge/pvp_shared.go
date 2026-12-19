@@ -529,6 +529,7 @@ func (s *Service) handleSetPVPSeatState(session *gameSession, body []byte, trans
 	if err != nil || practice == nil {
 		return err
 	}
+	s.onBotPVPPracticeCompleted(practice)
 	return s.completeSwordGhostPVPPractice(practice)
 }
 

@@ -1332,7 +1332,12 @@ func (s *Service) broadcastTownPlayerEnterRoster(newPlayer *onlinePlayerInfo, ot
 	}
 	if s.ordinaryVisualTown(*newPlayer) {
 		for _, peer := range others {
-			s.queueTownVisualRefresh(peer)
+			if peer.Session != nil && !peer.Session.isVirtualBot && peer.Session.conn != nil {
+				s.queueTownVisualRefresh(peer)
+			}
+		}
+		if newPlayer.Session.isVirtualBot || newPlayer.Session.conn == nil {
+			return
 		}
 		if err := s.reconcileTownViewer(*newPlayer, frozen); err != nil {
 			s.logGameEvent(newPlayer.Session, "town-visibility-install-failed", "error", err)
@@ -1371,6 +1376,10 @@ func (s *Service) broadcastTownPlayerEnterRoster(newPlayer *onlinePlayerInfo, ot
 				return s.sendCurrentSceneFixedClass0Packet(peer.Session, currentTownUserAreaNotificationMsgID,
 					enterBody, "town_copresence_enter_0x0017_to_existing")
 			})
+	}
+
+	if newPlayer.Session.isVirtualBot || newPlayer.Session.conn == nil {
+		return
 	}
 
 	// To newcomer: each existing player's mode0/mode1/op9, then 0x0017.

@@ -237,6 +237,9 @@ func (s *Service) callGameSession(
 	if session == nil {
 		return errInvalidGameSessionEvent
 	}
+	if session.isVirtualBot {
+		return nil
+	}
 	if session.loginRevoked.Load() && source != "game-session-shutdown" {
 		return errLoginReplaced
 	}
@@ -278,6 +281,9 @@ func (s *Service) postGameSessionCharacterEvent(
 	if session == nil {
 		return errInvalidGameSessionEvent
 	}
+	if session.isVirtualBot {
+		return nil
+	}
 	if session.loginRevoked.Load() && source != "game-session-shutdown" {
 		return errLoginReplaced
 	}
@@ -311,6 +317,12 @@ func (s *Service) tryPostGameSessionCharacterEvent(session *gameSession, source 
 func (s *Service) tryPostGameSessionCharacterEventWithDiscard(session *gameSession, source string, characterID uint16, generation uint64, run func() error, discard func()) error {
 	if session == nil || run == nil {
 		return errInvalidGameSessionEvent
+	}
+	if session.isVirtualBot {
+		if discard != nil {
+			discard()
+		}
+		return nil
 	}
 	if session.loginRevoked.Load() {
 		return errLoginReplaced

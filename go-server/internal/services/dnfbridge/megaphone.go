@@ -205,6 +205,7 @@ func (s *Service) handleCurrentMegaphone(p *gameSession, req gameplayRequest) er
 		}
 	}
 	s.logGameEvent(p, "game-megaphone-committed", "item_id", d.ItemID, "slot", q.Unknown, "remaining", result.Remaining, "mode", q.MessageType, "recipient_candidates", len(peers)+1)
+	s.onHumanMegaphoneCommitted(c.Name, q.Message)
 	return sourceErr
 }
 
@@ -213,7 +214,7 @@ func (s *Service) currentMegaphonePeers(source boundGameSessionCharacter, mode b
 	defer s.mu.Unlock()
 	var peers []boundGameSessionCharacter
 	for id, p := range s.gameSessions {
-		if p == nil || p == source.session || id == source.character || p.selectedCharacterID != id || p.loginRevoked.Load() || (mode == 13 && p.channel.ID != source.session.channel.ID) {
+		if p == nil || p.isVirtualBot || p.conn == nil || p == source.session || id == source.character || p.selectedCharacterID != id || p.loginRevoked.Load() || (mode == 13 && p.channel.ID != source.session.channel.ID) {
 			continue
 		}
 		peers = append(peers, boundGameSessionCharacter{session: p, character: id, generation: p.characterGeneration})

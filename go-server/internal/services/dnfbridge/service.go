@@ -168,6 +168,8 @@ type Service struct {
 	expertJobStoreNextID        uint64
 	expertJobStores             map[uint16]*currentExpertJobStore
 	expertJobVisitors           map[*gameSession]uint16
+	botEcosystemMu              sync.Mutex
+	botEcosystem                *botEcosystemRuntime
 	upgradeRoomMu               sync.Mutex
 	upgradeRooms                *upgradeRoomRegistry
 	raidMu                      sync.Mutex
@@ -587,6 +589,7 @@ func (s *Service) Start(ctx context.Context) error {
 	s.startCurrentRaidClock(runCtx)
 	s.startCurrentTagTournamentClock(runCtx)
 	s.startCurrentLevelUpRewardClock(runCtx)
+	s.startBotEcosystem(runCtx)
 	// 强制组队测试触发器：**默认 off**（off 档直接 return，零副作用）。
 	// 见 party_force_trigger.go。
 	s.startPartyForceTrigger(runCtx)
@@ -968,6 +971,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
+	s.stopBotEcosystem()
 	s.stopFameLeaderboardSync()
 	var stopErr error
 	for _, listener := range listeners {

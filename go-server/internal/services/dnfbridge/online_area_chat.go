@@ -54,6 +54,9 @@ func (s *Service) handleCurrentAreaChat(session *gameSession, typ uint16, reques
 	if !groupOK {
 		return s.sendGameUpperFailure(session, typ, 1)
 	}
+	if handled, cmdErr := s.tryHandleBotSlashCommand(session, typ, character, group, request.Message); handled {
+		return cmdErr
+	}
 	if err := s.sendGameUpperSuccess(session, typ, nil); err != nil {
 		return err
 	}
@@ -102,6 +105,7 @@ func (s *Service) handleCurrentAreaChat(session *gameSession, typ uint16, reques
 		"message_type", request.MessageType, "message_len", len(request.Message), "recipients", len(peers)+1,
 		"sender_server_group", group,
 		"body_source", "current_exe_cmd17_noti12_type_sender_server_group_two_dstr")
+	s.onHumanAreaChatCommitted(session, sourceID, character.Name, request.Message)
 	return nil
 }
 

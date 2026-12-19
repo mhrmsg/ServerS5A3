@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	dnfrepo "longheng.io/server/internal/modules/dnf/repository"
 )
 
 type townVisibilityConfig struct {
@@ -229,6 +231,11 @@ func (s *Service) townVisualPriorities(v onlinePlayerInfo, peers []onlinePlayerI
 	for _, p := range peers {
 		if p.Session == nil {
 			continue
+		}
+		if !p.Session.isVirtualBot && priority[p.CharacterID] < 2 {
+			priority[p.CharacterID] = 2
+		} else if p.Session.isVirtualBot && !dnfrepo.IsVirtualBotAccount(p.AccountID) && priority[p.CharacterID] < 1 {
+			priority[p.CharacterID] = 1
 		}
 		accountFriend := false
 		if accountFriends != nil && accountFriends.character == v.CharacterID {

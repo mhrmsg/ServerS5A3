@@ -145,12 +145,13 @@ func (s *Service) handleCurrentCharacterRename(session *gameSession, body []byte
 // bind/promote/reset writers already wait for this reservation, preventing a
 // second connection from entering the same character with a stale name.
 func (s *Service) reserveCurrentSelectorRename(ctx context.Context, session *gameSession, character uint16, account string) (*currentCharacterAssetReservation, error) {
+	s.evictVirtualBotForHumanLogin(account, character)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		s.mu.Lock()
-		if session == nil || session.selectedCharacterID != 0 || session.accountID != account || s.gameSessions[character] != nil {
+		if session == nil || session.selectedCharacterID != 0 || session.accountID != account || (s.gameSessions[character] != nil && !s.gameSessions[character].isVirtualBot) {
 			s.mu.Unlock()
 			return nil, characterdata.ErrRenameUnavailable
 		}

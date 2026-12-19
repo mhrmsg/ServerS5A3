@@ -380,6 +380,9 @@ func (s *Service) produceCurrentDungeonSettlementPlanWithResourcesLocked(
 		"dungeon_permission_updated", permissionUpdated,
 		"dungeon_permission_state", permissionState,
 		"unknown_op35_business_fields", "zero_except_proved_result_gate_score_experience_and_card_reward_context")
+	if !result.Replayed {
+		s.onBotDungeonCleared(session, runtime.Dungeon.ID, result.Character, int64(result.ExperienceGain)+int64(runtime.settlementMonsterExperienceTotal))
+	}
 	return nil
 }
 

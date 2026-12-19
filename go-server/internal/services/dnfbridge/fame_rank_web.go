@@ -330,7 +330,7 @@ func (s *Service) scanFameLeaderboard(ctx context.Context) {
 	ids := make([]string, 0, len(roster))
 	excluded := make(map[string]bool)
 	for _, ch := range roster {
-		if rules.IsAccountExcluded(ch.AccountID) {
+		if rules.IsAccountExcluded(ch.AccountID) || (dnfrepo.IsVirtualBotAccount(ch.AccountID) && !botFameRankingEnabled()) {
 			excluded[strings.TrimSpace(ch.CharacterID)] = true
 			continue
 		}

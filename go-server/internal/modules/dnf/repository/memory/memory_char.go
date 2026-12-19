@@ -271,8 +271,11 @@ func (s *memoryCharStore) NextNumericID(ctx context.Context) (int, error) {
 	}
 	maxID := 0
 	for _, record := range s.Snapshot(nil) {
+		if repository.IsVirtualBotAccount(record.AccountID) {
+			continue
+		}
 		id, err := strconv.Atoi(strings.TrimSpace(record.CharacterID))
-		if err == nil && id > maxID {
+		if err == nil && id > 0 && id < 45000 && id > maxID {
 			maxID = id
 		}
 	}
