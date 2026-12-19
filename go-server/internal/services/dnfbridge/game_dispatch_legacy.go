@@ -374,7 +374,9 @@ func (s *Service) handleGameCommandRequest(session *gameSession, request gamepla
 		return s.handleGameFpsDevideCollect(session, body)
 	case dnfenum.GameType(dnfenum.CmdPacketInformNotice2nd):
 		return s.handleCurrentAccountNoticeProgress(session, dnfproto.DefaultChannelClassification, body)
-	case dnfenum.GameType(dnfenum.CmdPacketOverflowInfo):
+	case dnfenum.GameType(dnfenum.CmdPacketOverflowInfo),
+		dnfenum.GameType(dnfenum.CmdPacketDisguiseRequest),
+		dnfenum.GameType(dnfenum.CmdPacketDisguiseCancel):
 		if !s.packetLogDisabled.Load() {
 			s.logPacketEvent("game-legacy-passive-report-deferred",
 				"conn_id", session.connID,

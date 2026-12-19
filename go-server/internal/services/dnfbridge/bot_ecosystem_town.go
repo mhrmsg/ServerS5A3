@@ -452,13 +452,13 @@ var (
 	reBotItemCategory = regexp.MustCompile(`\[item category\]\s*` + "`" + `([^` + "`" + `]+)` + "`")
 )
 
-func (rt *botEcosystemRuntime) loadBotPVFWardrobe() (map[byte]botPVFJobWardrobe, map[byte][]initialEquipmentEntry) {
+func (rt *botEcosystemRuntime) loadBotPVFWardrobe() (map[byte]botPVFJobWardrobe, map[byte][]initialEquipmentEntry, bool) {
 	s := rt.service
 	s.initialEquipmentMu.Lock()
 	source, err := s.initialEquipmentArchiveLocked()
 	s.initialEquipmentMu.Unlock()
 	if err != nil || source == nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	starters, _ := parseInitialCharacterEquipmentAllFromSource(source)
 
@@ -489,30 +489,56 @@ func (rt *botEcosystemRuntime) loadBotPVFWardrobe() (map[byte]botPVFJobWardrobe,
 	}
 	equipmentPaths, err := initialEquipmentPathMap(source)
 	if err != nil || len(equipmentPaths) == 0 {
-		return wardrobe, starters
+		return wardrobe, starters, false
 	}
 
-	// Deterministic bounded scan of equipmentPaths for Lv.80-90 Epic Weapons (rarity=4)
-	// and non-clone Rare/Event Avatars (slots 0..8) so bots wear authentic 90CN gear.
-	ids := make([]int64, 0, len(equipmentPaths))
-	for id := range equipmentPaths {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-
-	step := 1
-	if len(ids) > 24000 {
-		step = len(ids) / 18000
-		if step < 1 {
-			step = 1
+	// Prioritize Nuannuan 115 / Dragon Robes (avatar115/* + 333300000..333300096 custom auras)
+	// before falling back to vanilla /avatar/ & /at_avatar/ items, plus Lv.80-90 Epic Weapons.
+	var dragonIDs, nuannuanIDs, standardIDs []int64
+	hasNuannuan := false
+	for id, p := range equipmentPaths {
+		lp := strings.ToLower(p)
+		if strings.HasPrefix(lp, "avatar115/") {
+			hasNuannuan = true
+			if strings.Contains(lp, "/partset/") || id >= 1600000000 {
+				continue // skip partset definitions and shop-preview dummy pieces
+			}
+			if id >= 1300000000 && id < 1400000000 {
+				dragonIDs = append(dragonIDs, id)
+			} else {
+				nuannuanIDs = append(nuannuanIDs, id)
+			}
+			continue
+		}
+		if id >= 333300000 && id <= 333300096 {
+			dragonIDs = append(dragonIDs, id)
+			continue
+		}
+		if strings.Contains(lp, "/weapon/") || strings.Contains(lp, "/avatar/") || strings.Contains(lp, "/at_avatar/") {
+			standardIDs = append(standardIDs, id)
 		}
 	}
-	for idx := 0; idx < len(ids); idx += step {
-		itemID := ids[idx]
+	sort.Slice(dragonIDs, func(i, j int) bool { return dragonIDs[i] < dragonIDs[j] })
+	sort.Slice(nuannuanIDs, func(i, j int) bool { return nuannuanIDs[i] < nuannuanIDs[j] })
+	sort.Slice(standardIDs, func(i, j int) bool { return standardIDs[i] < standardIDs[j] })
+
+	var scanOrder []int64
+	scanOrder = append(scanOrder, dragonIDs...)
+	nnStep := max(1, len(nuannuanIDs)/6000)
+	for i := 0; i < len(nuannuanIDs); i += nnStep {
+		scanOrder = append(scanOrder, nuannuanIDs[i])
+	}
+	stdStep := max(1, len(standardIDs)/14000)
+	for i := 0; i < len(standardIDs); i += stdStep {
+		scanOrder = append(scanOrder, standardIDs[i])
+	}
+
+	const maxAvatarsPerSlot = 16
+	for _, itemID := range scanOrder {
 		pvfPath := equipmentPaths[itemID]
 		lp := strings.ToLower(pvfPath)
 		isWeaponCandidate := strings.Contains(lp, "/weapon/")
-		isAvatarCandidate := strings.Contains(lp, "/avatar/")
+		isAvatarCandidate := strings.HasPrefix(lp, "avatar115/") || strings.Contains(lp, "/avatar/") || strings.Contains(lp, "/at_avatar/")
 		if !isWeaponCandidate && !isAvatarCandidate {
 			continue
 		}
@@ -553,7 +579,7 @@ func (rt *botEcosystemRuntime) loadBotPVFWardrobe() (map[byte]botPVFJobWardrobe,
 				}
 				for _, job := range jobs {
 					w := wardrobe[job]
-					if len(w.Weapons) >= 6 {
+					if len(w.Weapons) >= 8 {
 						continue
 					}
 					dur, eqType, resolvedPath, layers, metaErr := initialEquipmentMetadata(source, equipmentPaths, itemID, jobTags[job])
@@ -572,14 +598,15 @@ func (rt *botEcosystemRuntime) loadBotPVFWardrobe() (map[byte]botPVFJobWardrobe,
 					wardrobe[job] = w
 				}
 			}
-		} else if isAvatarCandidate && rule.class == currentEquipmentPlacementClassAvatar && rule.targetSlot >= 0 && rule.targetSlot <= 8 {
+		} else if isAvatarCandidate && rule.class == currentEquipmentPlacementClassAvatar && rule.targetSlot >= 0 && rule.targetSlot <= 9 {
+			allJob := strings.Contains(usableBlk, "[all]")
 			for tag, jobs := range tagToJobs {
-				if !strings.Contains(usableBlk, tag) {
+				if !allJob && !strings.Contains(usableBlk, tag) {
 					continue
 				}
 				for _, job := range jobs {
 					w := wardrobe[job]
-					if len(w.Avatars[rule.targetSlot]) >= 5 {
+					if len(w.Avatars[rule.targetSlot]) >= maxAvatarsPerSlot {
 						continue
 					}
 					w.Avatars[rule.targetSlot] = append(w.Avatars[rule.targetSlot], itemID)
@@ -588,7 +615,7 @@ func (rt *botEcosystemRuntime) loadBotPVFWardrobe() (map[byte]botPVFJobWardrobe,
 			}
 		}
 	}
-	return wardrobe, starters
+	return wardrobe, starters, hasNuannuan
 }
 
 func buildBotAvatarEquipmentEntry(slot int16, itemID int64) dnfrepo.EquipmentEntry {
@@ -618,10 +645,14 @@ func (rt *botEcosystemRuntime) ensureBotAccountsAndCharacters(ctx context.Contex
 		return fmt.Errorf("bot ecosystem repositories unavailable")
 	}
 	now := s.gameplayNow()
-	wardrobe, starters := rt.loadBotPVFWardrobe()
+	wardrobe, starters, hasNuannuan := rt.loadBotPVFWardrobe()
 	rt.mu.Lock()
 	rt.cachedWardrobe = wardrobe
 	rt.mu.Unlock()
+	targetWardrobeGen := int64(1)
+	if hasNuannuan {
+		targetWardrobeGen = 2
+	}
 
 	// Resolve max Disjointer level & endurance (90JP/90CN Lv.11 = 700 endurance).
 	disjointGrade := 11
@@ -647,7 +678,8 @@ func (rt *botEcosystemRuntime) ensureBotAccountsAndCharacters(ctx context.Contex
 		if err != nil {
 			return err
 		}
-		if found && existing.AccountID == actor.AccountID && existing.Slot == actor.Slot && existing.Name == actor.Name {
+		needsWardrobeUpgrade := !found || existing.Stats == nil || existing.Stats["bot_wardrobe_gen"] < targetWardrobeGen
+		if found && !needsWardrobeUpgrade && existing.AccountID == actor.AccountID && existing.Slot == actor.Slot && existing.Name == actor.Name {
 			if actor.IsDisjoint && existing.Stats != nil && existing.Stats[currentExpertJobMachineEnduranceStat] < disjointEndurance {
 				updated := dnfrepo.CloneCharacter(existing)
 				updated.Stats[currentExpertJobMachineGradeStat] = int64(disjointGrade)
@@ -663,6 +695,7 @@ func (rt *botEcosystemRuntime) ensureBotAccountsAndCharacters(ctx context.Contex
 				stats[k] = v
 			}
 		}
+		stats["bot_wardrobe_gen"] = targetWardrobeGen
 		stats["grow_type"] = int64(actor.GrowType)
 		stats["town_id"] = int64(actor.TownID)
 		stats["area_id"] = int64(actor.AreaID)
@@ -705,11 +738,13 @@ func (rt *botEcosystemRuntime) ensureBotAccountsAndCharacters(ctx context.Contex
 			rec.CreatedAt = existing.CreatedAt
 		}
 
-		// Seed PVF-verified equipment & avatars so right-click inspection and mode0 sprites look 90-cap graduated.
+		// Seed PVF-verified equipment & avatars (and upgrade wardrobe when Nuannuan 115 PVF arrives).
 		if repos.Equipment != nil {
 			eqFound := false
-			if _, okEq, eqErr := repos.Equipment.Load(ctx, charIDStr); eqErr == nil && okEq {
-				eqFound = true
+			if !needsWardrobeUpgrade {
+				if _, okEq, eqErr := repos.Equipment.Load(ctx, charIDStr); eqErr == nil && okEq {
+					eqFound = true
+				}
 			}
 			if !eqFound {
 				var entries []initialEquipmentEntry
@@ -729,7 +764,10 @@ func (rt *botEcosystemRuntime) ensureBotAccountsAndCharacters(ctx context.Contex
 				eqRec := initialEquipmentRecord(charIDStr, entries, now)
 				if w, okW := wardrobe[actor.Job]; okW {
 					variant := int(actor.CharID)
-					for slot := int16(0); slot <= 8; slot++ {
+					for slot := int16(0); slot <= 9; slot++ {
+						if slot == 9 && variant%3 == 0 {
+							continue // 2/3 of bots wear glowing Auras, 1/3 stay clean for natural town variety
+						}
 						if opts := w.Avatars[slot]; len(opts) > 0 {
 							itemID := opts[variant%len(opts)]
 							eqRec.Entries["avatar_"+strconv.Itoa(int(slot))] = buildBotAvatarEquipmentEntry(slot, itemID)

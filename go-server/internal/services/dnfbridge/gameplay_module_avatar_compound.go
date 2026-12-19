@@ -522,6 +522,11 @@ func (s *Service) currentAvatarCompoundGrantStack(
 	if !definition.ExpirationDate.IsZero() {
 		stack, _ = applyCurrentPVFItemExpirationAt(stack, definition, time.Now().UTC())
 	}
+	if socketTypes := currentAvatarCreationSocketTypes(catalog.source, definition.PVFPath, rule); len(socketTypes) > 0 {
+		var socketData [currentAvatarSocketBytes]byte
+		currentSetAvatarSocketTypes(&socketData, socketTypes)
+		currentApplyAvatarSocketDataToStack(&stack, currentExeInventoryAvatarListType, 0, socketData)
+	}
 	return stack, nil
 }
 

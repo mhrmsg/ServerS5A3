@@ -174,6 +174,10 @@ func (s *Service) handleGameUpper(session *gameSession, raw []byte) (resultErr e
 			"body_decoded", clientBodyDecoded,
 			"body_codec", clientBodyCodec)
 	}
+	if s.options.currentClientVersion == "official-24.9" && packet.Header.Classification == dnfproto.DefaultChannelClassification &&
+		(packet.Header.MsgID == uint16(dnfenum.CmdPacketDisguiseRequest) || packet.Header.MsgID == uint16(dnfenum.CmdPacketDisguiseCancel)) {
+		return nil
+	}
 	if s.options.currentClientVersion == "official-24.9" && packet.Header.MsgID == official249PrevVillageCmdID && packet.Header.Classification == dnfproto.DefaultChannelClassification {
 		return s.handleCurrentPrevVillage(session, packet.Body)
 	}
