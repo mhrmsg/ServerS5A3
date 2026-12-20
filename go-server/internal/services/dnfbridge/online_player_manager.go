@@ -216,9 +216,16 @@ func (m *OnlinePlayerManager) storeMode0Cache(key townMode0CacheKey, entry townM
 		return
 	}
 	now := m.nowForMode0Cache()
-	entry.expiresAt = now.Add(townMode0CacheTTL)
 	m.mode0CacheMu.Lock()
 	defer m.mode0CacheMu.Unlock()
+	m.storeMode0CacheLocked(key, entry, now)
+}
+
+func (m *OnlinePlayerManager) storeMode0CacheLocked(key townMode0CacheKey, entry townMode0CacheEntry, now time.Time) {
+	if m == nil {
+		return
+	}
+	entry.expiresAt = now.Add(townMode0CacheTTL)
 	if m.mode0Cache == nil {
 		m.mode0Cache = make(map[townMode0CacheKey]townMode0CacheEntry)
 	}
@@ -837,15 +844,18 @@ func (s *Service) loadOrBuildTownDisplayMode0(
 			var built townMode0CacheEntry
 			var buildErr error
 			defer func() {
+				canCache := buildErr == nil &&
+					currentCrossSceneAppearanceRevision(actor.Session) == expectedRev &&
+					s.boundGameSessionCharacterCurrent(actorIdentity)
+				now := m.nowForMode0Cache()
 				m.mode0CacheMu.Lock()
 				if m.mode0Inflight[key] == flight {
 					delete(m.mode0Inflight, key)
 				}
 				if buildErr != nil {
 					flight.err = buildErr
-				} else if currentCrossSceneAppearanceRevision(actor.Session) == expectedRev &&
-					s.boundGameSessionCharacterCurrent(actorIdentity) {
-					m.storeMode0Cache(key, built)
+				} else if canCache {
+					m.storeMode0CacheLocked(key, built, now)
 					flight.entry = built
 					flight.valid = true
 				} else {

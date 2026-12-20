@@ -181,7 +181,7 @@ func townLinkedObjectiveQuest(definition Definition) bool {
 		return false
 	}
 	switch normalizeQuestTag(definition.Type) {
-	case "meet npc", "seek n meet npc", "seeking", "look cinematic":
+	case "meet npc", "seek n meet npc", "seeking", "look cinematic", "reach the range":
 		return true
 	default:
 		return false
