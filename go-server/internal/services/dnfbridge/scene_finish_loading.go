@@ -98,9 +98,11 @@ func (s *Service) sendCurrentFinishLoadingCharacterState(session *gameSession, s
 		return err
 	}
 	if currentDungeonSceneActive(session) {
+		s.onDungeonFinishLoadingBotCompanions(session)
 		s.deferPartyLoadingSocial(session, source)
 		return nil
 	}
+	s.restorePartyBotsOnTownReturn(session)
 	return s.sendLoadingSocial(session, source)
 }
 

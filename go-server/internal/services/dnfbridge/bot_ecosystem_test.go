@@ -2,6 +2,7 @@ package dnfbridge
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,12 +10,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	dnfauction "longheng.io/server/internal/modules/dnf/auction"
 	"longheng.io/server/internal/modules/dnf/channelcatalog"
 	"longheng.io/server/internal/modules/dnf/channelinfo"
 	dnfrepo "longheng.io/server/internal/modules/dnf/repository"
 	dnfrepomemory "longheng.io/server/internal/modules/dnf/repository/memory"
+	"longheng.io/server/internal/modules/dnf/worldmap"
 )
 
 func newTestBotCatalog(t *testing.T) *channelcatalog.Catalog {
@@ -473,5 +476,204 @@ func TestBotEcosystemReal90CNPVFSmoke(t *testing.T) {
 		if !svc.currentAuctionItemEligible(spec.ItemID) {
 			t.Fatalf("market catalog item %d (%s) is not auction-eligible in real 90CN Script.pvf", spec.ItemID, spec.Name)
 		}
+	}
+}
+
+func TestBotEcosystemVirtualPartyJoinStashSpawnAndTownReturn(t *testing.T) {
+	s, human, bot, srcConn, _ := ordinaryPeerSessions(t)
+	// Turn peer `bot` into a conn==nil virtual town bot, mirroring bot_ecosystem_town.go!
+	bot.isVirtualBot = true
+	bot.conn = nil
+	bot.launcherCharacterName = "星辰无悔"
+
+	// Attach a live botEcosystemRuntime holding this town bot so stash/spawn/rejoin work end-to-end.
+	rt := &botEcosystemRuntime{
+		service:                s,
+		townBots:               make(map[uint16]*botManagedActor),
+		disjointBots:           make(map[uint16]*botManagedActor),
+		offlineClones:          make(map[uint16]*botManagedActor),
+		stashedPartyCompanions: make(map[uint16]*botStashedPartyGroup),
+	}
+	rt.townBots[bot.selectedCharacterID] = &botManagedActor{
+		CharID:    bot.selectedCharacterID,
+		AccountID: botPoolAccountID,
+		Name:      "星辰无悔",
+		Job:       0, // 男鬼剑士 -> 索德罗斯 (10015717 / 1303)
+		GrowType:  1,
+		Level:     90,
+		TownID:    39,
+		AreaID:    0,
+		ChannelID: human.channel.ID,
+		PosX:      420,
+		PosY:      240,
+		Direction: 5,
+		Session:   bot,
+	}
+	s.botEcosystem = rt
+	defer func() { s.botEcosystem = nil }()
+
+	// 1. Direct write to virtual bot via withGameWire must return nil (never "dnf game connection is unavailable").
+	if err := s.sendGameUpperRawClassCodec(bot, 0x0007, []byte{1, 2, 3}, 0, true); err != nil {
+		t.Fatalf("write to virtual bot returned error: %v", err)
+	}
+
+	// 2. Ordinary party invite (mode 0) to virtual town bot must ACK [1] and then ACCEPT into RuntimePartyManager!
+	inviteBody := requestPeerPartyInviteBody(bot.selectedCharacterID)
+	inviteBody[2] = 0
+	ordinaryPeerCommand(t, s, human, 10, inviteBody)
+	expectOnlyPeerFrame(t, srcConn, 1, 10, []byte{1})
+
+	m := s.runtimePartyManagerForService()
+	if m == nil {
+		t.Fatal("expected RuntimePartyManager")
+	}
+	deadline := time.Now().Add(800 * time.Millisecond)
+	joined := false
+	for time.Now().Before(deadline) {
+		if snap, ok := m.SnapshotByUser(human.selectedCharacterID, 0); ok && len(snap.Members) == 2 {
+			if snap.Leader == human.selectedCharacterID {
+				joined = true
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !joined {
+		t.Fatal("expected virtual bot 星辰无悔 to accept party invite and join RuntimePartyManager")
+	}
+	if srcConn.write.Len() == 0 {
+		t.Fatal("expected party join projection frames (op8/op11/op153/op9) to be written to human leader")
+	}
+
+	// Seed real weapon + avatars on `bot` in repository so we verify real player equipment & avatars are packed into BPA1 v2!
+	repos := dnfrepomemory.NewMemoryGroup()
+	s.repositoryProvider = func() (dnfrepo.Group, bool) { return repos, true }
+	botIDStr := strconv.Itoa(int(bot.selectedCharacterID))
+	_ = repos.Character.Save(context.Background(), dnfrepo.CharacterRecord{
+		CharacterID: botIDStr,
+		AccountID:   botPoolAccountID,
+		Name:        "星辰无悔",
+		Job:         "0",
+		Level:       90,
+		Stats:       map[string]int64{"grow_type": 3}, // 帝血弑天 (狂战士 GrowType=3 -> 1211)
+	})
+	_ = repos.Equipment.Save(context.Background(), dnfrepo.EquipmentRecord{
+		CharacterID: botIDStr,
+		Entries: map[string]dnfrepo.EquipmentEntry{
+			"weapon": {
+				SlotIndex: 12,
+				ItemID:    110700319, // 荒古遗尘太刀
+				Extra:     map[string]string{"current_exe_appearance_slot": "12"},
+			},
+			"avatar_0": buildBotAvatarEquipmentEntry(0, 80001001),
+			"avatar_4": buildBotAvatarEquipmentEntry(4, 80001005),
+		},
+	})
+
+	// 3. Preparing dungeon entry on `select_dungeon_op16` silently detaches virtual bot from server-side
+	// RuntimePartyManager WITHOUT sending op9/op153 party-leave frames to client before CStageLoading!
+	srcConn.write.Reset()
+	s.prepareBotCompanionsForDungeonSelect(human, true, "select_dungeon_op16")
+	if snap, ok := m.SnapshotByUser(human.selectedCharacterID, 0); ok && len(snap.Members) > 1 {
+		t.Fatalf("expected virtual bot to be detached from server RuntimePartyManager during dungeon entry, still got %+v", snap)
+	}
+	if srcConn.write.Len() != 0 {
+		t.Fatalf("expected 0 premature party-leave bytes sent before CStageLoading so 4-player loading cards appear, got %d bytes", srcConn.write.Len())
+	}
+
+	// 4. Simulate Room 1 FinishLoading: verify 30-min puppetLease is armed AND 512-byte class0 0x7f31 BPA1 v2 packet is emitted!
+	srcConn.write.Reset()
+	human.dungeon.mu.Lock()
+	human.dungeon.runtime = &runtimeDungeonState{
+		Character: dnfrepo.CharacterRecord{CharacterID: strconv.Itoa(int(human.selectedCharacterID))},
+		Dungeon:   worldmap.Dungeon{ID: 42},
+	}
+	human.dungeon.mu.Unlock()
+
+	s.onDungeonFinishLoadingBotCompanions(human)
+
+	if !s.hasActiveCurrentDungeonPuppetLease(human, human.dungeon.runtime) {
+		t.Fatal("expected 30-minute currentDungeonPuppetLease to be pre-armed on dungeon FinishLoading")
+	}
+
+	wireOut := srcConn.write.Bytes()
+	if len(wireOut) < 13+botPartyCompanionPacketBytes {
+		t.Fatalf("expected 0x7f31 BPA1 v2 packet (>=%d bytes), got %d bytes", 13+botPartyCompanionPacketBytes, len(wireOut))
+	}
+	// Locate "BPA1" magic (0x31415042 LE = 'B','P','A','1') inside outgoing stream
+	bpaIdx := -1
+	for i := 0; i+botPartyCompanionPacketBytes <= len(wireOut); i++ {
+		if binary.LittleEndian.Uint32(wireOut[i:i+4]) == botPartyCompanionWireMagic {
+			bpaIdx = i
+			break
+		}
+	}
+	if bpaIdx < 0 {
+		t.Fatal("failed to find BPA1 magic in outgoing 0x7f31 wire frame")
+	}
+	bpa := wireOut[bpaIdx : bpaIdx+botPartyCompanionPacketBytes]
+	if ver := binary.LittleEndian.Uint16(bpa[4:6]); ver != botPartyCompanionWireVersion {
+		t.Fatalf("unexpected BPA1 version=%d, want %d", ver, botPartyCompanionWireVersion)
+	}
+	if bpa[6] != botPartyCompanionActionSpawn || bpa[7] != 1 {
+		t.Fatalf("unexpected BPA1 header action=%d count=%d, want action=1 count=1", bpa[6], bpa[7])
+	}
+	if gotDungeon := binary.LittleEndian.Uint32(bpa[12:16]); gotDungeon != 42 {
+		t.Fatalf("unexpected BPA1 dungeonID=%d, want 42", gotDungeon)
+	}
+	off := 16
+	puppetItem := binary.LittleEndian.Uint32(bpa[off+0 : off+4])
+	carrierAPC := binary.LittleEndian.Uint32(bpa[off+4 : off+8])
+	targetAPC := binary.LittleEndian.Uint32(bpa[off+8 : off+12])
+	if puppetItem != 2749028 || carrierAPC != 424 || targetAPC != 1211 {
+		t.Fatalf("unexpected Berserker player-class spec carrier=%d/%d target=%d, want 2749028/424 -> 1211 ([勇士]狂战士)", puppetItem, carrierAPC, targetAPC)
+	}
+	// Verify Room 2 / Room 3 FinishLoading within the same RunGeneration does NOT re-dispatch a 2nd BPA1 Spawn wave!
+	srcConn.write.Reset()
+	s.onDungeonFinishLoadingBotCompanions(human)
+	if srcConn.write.Len() != 0 {
+		t.Fatalf("expected Room 2 FinishLoading to send 0 duplicate BPA1 bytes, got %d bytes", srcConn.write.Len())
+	}
+	if gotLv, gotJob, gotGrow, gotAvCnt := bpa[off+14], bpa[off+15], bpa[off+16], bpa[off+17]; gotLv != 90 || gotJob != 0 || gotGrow != 3 || gotAvCnt != 2 {
+		t.Fatalf("unexpected companion metadata lv=%d job=%d grow=%d avCnt=%d, want 90/0/3/2", gotLv, gotJob, gotGrow, gotAvCnt)
+	}
+	if gotWeapon := binary.LittleEndian.Uint32(bpa[off+20 : off+24]); gotWeapon != 110700319 {
+		t.Fatalf("unexpected weaponItemID=%d, want 110700319", gotWeapon)
+	}
+	if av0, av1 := binary.LittleEndian.Uint32(bpa[off+24:off+28]), binary.LittleEndian.Uint32(bpa[off+28:off+32]); av0 != 80001001 || av1 != 80001005 {
+		t.Fatalf("unexpected avatarItemIDs=[%d, %d], want [80001001, 80001005]", av0, av1)
+	}
+	var nameUnits []uint16
+	for j := 0; j < 32; j++ {
+		u := binary.LittleEndian.Uint16(bpa[off+72+j*2 : off+74+j*2])
+		if u == 0 {
+			break
+		}
+		nameUnits = append(nameUnits, u)
+	}
+	if gotName := string(utf16.Decode(nameUnits)); gotName != "星辰无悔" {
+		t.Fatalf("unexpected UTF-16LE companion name %q, want 星辰无悔", gotName)
+	}
+
+	// 5. Simulate returning to town: clear dungeon runtime and call restorePartyBotsOnTownReturn -> bot automatically rejoins!
+	human.dungeon.mu.Lock()
+	human.dungeon.runtime = nil
+	human.dungeon.mu.Unlock()
+	human.enterSelectDungeonSent = false
+	srcConn.write.Reset()
+
+	s.restorePartyBotsOnTownReturn(human)
+
+	snapRestored, okRestored := m.SnapshotByUser(human.selectedCharacterID, 0)
+	if !okRestored || len(snapRestored.Members) != 2 || snapRestored.Leader != human.selectedCharacterID {
+		t.Fatalf("expected virtual bot 星辰无悔 to automatically rejoin party on town return, got ok=%t snap=%+v", okRestored, snapRestored)
+	}
+
+	// 6. Dismiss via `/退队` helper -> cleanly returns human to solo!
+	if dismissed := rt.dismissBotsFromPlayerParty(human); dismissed != 1 {
+		t.Fatalf("expected dismissBotsFromPlayerParty=1, got %d", dismissed)
+	}
+	if snapSolo, okSolo := m.SnapshotByUser(human.selectedCharacterID, 0); okSolo && len(snapSolo.Members) > 1 {
+		t.Fatalf("expected solo after dismissBotsFromPlayerParty, got %+v", snapSolo)
 	}
 }

@@ -36,6 +36,16 @@ func (s *Service) handleCurrentItemTradeInvitation(session *gameSession, request
 	if !online || !s.currentItemTradeInvitationPeers(first, second) {
 		return s.sendCurrentItemTradeInvitationFailure(ctx, session, 10, 19)
 	}
+	if second.session != nil && second.session.isVirtualBot {
+		if rt := s.activeBotEcosystem(); rt != nil {
+			botName := strings.TrimSpace(second.session.launcherCharacterName)
+			if botName == "" {
+				botName = "阿拉德商人"
+			}
+			rt.sendSystemWhisperToPlayer(session, botName, "兄弟我身上材料都直接挂在【拍卖行】啦，按B打开拍卖行秒拍就行，你挂单我也会自动秒收~")
+		}
+		return s.sendCurrentItemTradeInvitationFailure(ctx, session, 10, 19)
+	}
 	release, err := s.reserveCurrentGuildParticipants(ctx, []boundGameSessionCharacter{first, second})
 	if err != nil {
 		return s.sendCurrentItemTradeInvitationFailure(ctx, session, 10, 19)

@@ -242,6 +242,7 @@ func (s *Service) unbindGameSession(session *gameSession) {
 		// 同角色会话；只有确认这个角色已无任何活会话时才真的 detach。
 		if !s.handoverRuntimePartyToLiveSession(session, "game_session_unbound_or_disconnected") {
 			s.detachRuntimePartySession(session, "game_session_unbound_or_disconnected")
+			s.onHumanDisconnectBotPartyCleanup(session.selectedCharacterID)
 		}
 	}
 	s.cancelCurrentDungeonDeathReturn(session, "game_session_unbound_or_disconnected")

@@ -22,6 +22,7 @@ func (s *Service) sendCurrentChannelReconnectTownEntry(session *gameSession) err
 			session.residentChannel.ID,
 		)
 	}
+	s.onHumanChannelReconnectBotPartyCleanup(session)
 	ownerChannel := currentConnectionTownActorOwnerContext(session)
 	s.logOwnerChannelSubstitution(session, "channel_reconnect_town_entry", int(ownerChannel))
 	session.townActorOwnerChannel = ownerChannel

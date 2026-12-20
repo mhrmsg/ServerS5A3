@@ -81,12 +81,20 @@ func (s *Service) handleCurrentPartyChat(session *gameSession, op uint16, reques
 		return err
 	}
 	s.releaseCurrentCharacterAssets(reservation)
+	hasVirtualBot := false
 	for _, member := range state.Members {
 		if member.UserID == identity.character {
 			continue
 		}
 		peer, online := s.onlineGameSessionCharacterSnapshot(member.UserID)
-		if !online || peer.session.channel.ID != session.channel.ID {
+		if !online || peer.session == nil {
+			continue
+		}
+		if peer.session.isVirtualBot {
+			hasVirtualBot = true
+			continue
+		}
+		if peer.session.channel.ID != session.channel.ID {
 			continue
 		}
 		current, belongs := manager.SnapshotByUser(peer.character, peer.generation)
@@ -96,6 +104,9 @@ func (s *Service) handleCurrentPartyChat(session *gameSession, op uint16, reques
 		if err := s.queueCurrentPartyChat(peer, state.ID, body); err != nil {
 			s.logWarn("dnfbridge party chat recipient unavailable", "party_id", state.ID, "target_char_id", member.UserID, "error", err)
 		}
+	}
+	if hasVirtualBot {
+		s.onHumanPartyChatWithBots(session, state, actor.Name, request.Message)
 	}
 	s.logGameEvent(session, "game-party-chat-forwarded", "party_id", state.ID, "source_char_id", identity.character,
 		"message_len", len(request.Message), "recipient_candidates", len(state.Members))

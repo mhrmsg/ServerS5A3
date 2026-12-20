@@ -14,6 +14,9 @@ func (s *Service) rebuildRuntimePartyTownCoPresenceAfterReturn(session *gameSess
 	if s == nil || session == nil || session.selectedCharacterID == 0 || s.onlinePlayers == nil {
 		return nil
 	}
+	if currentPartyTownReturnSceneReady(session) && !currentDungeonSceneActive(session) {
+		s.restorePartyBotsOnTownReturn(session)
+	}
 	state := s.townCopresenceActorPartyState(session)
 	members := runtimePartyMembers(state)
 	// A one-member party also needs realtime actor state on the dungeon-to-town

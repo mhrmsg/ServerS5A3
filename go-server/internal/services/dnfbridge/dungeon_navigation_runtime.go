@@ -348,6 +348,7 @@ func (s *Service) handleDungeonSelectUpperPlannedWithNativeAdmission(
 			return err
 		}
 	}
+	s.prepareBotCompanionsForDungeonSelect(session, prepared == nil && routed == nil, "select_dungeon_op16")
 	partyStateAtRequest := s.runtimePartyStateForSession(session)
 	partyMemberIndex, partyMemberIndexed := runtimePartyMemberIndex(session.selectedCharacterID, partyStateAtRequest)
 	s.logGameEvent(session, "game-dungeon-select-request-decoded",

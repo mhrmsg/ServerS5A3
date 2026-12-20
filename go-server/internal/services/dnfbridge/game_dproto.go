@@ -154,6 +154,9 @@ func (s *Service) handleGameDprotoControl(session *gameSession, opcode uint16, r
 }
 
 func (s *Service) withGameWire(session *gameSession, operation func() error) error {
+	if session != nil && session.isVirtualBot {
+		return nil
+	}
 	if session == nil || session.conn == nil {
 		return errors.New("dnf game connection is unavailable")
 	}

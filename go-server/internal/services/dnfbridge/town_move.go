@@ -607,6 +607,7 @@ func (s *Service) handleTownSetUserAreaWithCommit(session *gameSession, body []b
 		"target_need_quests", area.NeedQuests,
 		"finish_loading_state_rearmed", true,
 		"quest_refresh_after_dungeon_return", refreshQuestsAfterDungeonReturn)
+	s.onHumanTownAreaChangedFollowBots(session, request.TownID, request.AreaID, request.PositionX, request.PositionY, areaInstance)
 	// The actor-bound inventory bootstrap owns the normal cold-login op898.
 	// Keep the first client-authored op36 as a one-shot fallback for routes that
 	// bypassed that bootstrap; by this point the current NoPack class0 handler

@@ -129,7 +129,7 @@ func (s *Service) handleCurrentRaidInvitation(session *gameSession, op uint16, r
 	}
 	inviter, bound := s.boundGameSessionCharacterSnapshot(session)
 	recipient, online := s.onlineGameSessionCharacterSnapshot(req.TargetID)
-	if !bound || !online || !s.currentRaidAuthenticated(recipient.session) || !s.currentRaidInvitationPeers(inviter, recipient) {
+	if !bound || !online || recipient.session == nil || recipient.session.isVirtualBot || !s.currentRaidAuthenticated(recipient.session) || !s.currentRaidInvitationPeers(inviter, recipient) {
 		return s.sendRaidCommandFailure(session, op)
 	}
 	s.raidMu.Lock()

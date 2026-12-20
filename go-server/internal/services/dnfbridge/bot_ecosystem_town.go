@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,6 +113,7 @@ type botPlayerRuntimePrefs struct {
 	IntrusionEnabled bool
 	SquadSyncEnabled bool
 	LastIntrusionAt  time.Time
+	LastInvitePackAt time.Time
 	PVPRating        int
 	PVPWins          int
 }
@@ -135,9 +137,11 @@ type botEcosystemRuntime struct {
 	playerPrefs     map[uint16]*botPlayerRuntimePrefs
 
 	// Dynamic 90JP npc_market price multiplier in basis points (10000 = 1.0x, 6500..14500)
-	marketPriceBps map[uint32]int64
-	cachedWardrobe map[byte]botPVFJobWardrobe
-	scammerRound   int
+	marketPriceBps         map[uint32]int64
+	cachedWardrobe         map[byte]botPVFJobWardrobe
+	scammerRound           int
+	stashedPartyCompanions map[uint16]*botStashedPartyGroup
+	botCompanionRunSeq     atomic.Uint32
 }
 
 func (s *Service) startBotEcosystem(ctx context.Context) {
@@ -160,8 +164,9 @@ func (s *Service) startBotEcosystem(ctx context.Context) {
 		offlineClones:   make(map[uint16]*botManagedActor),
 		socialMemory:    make(map[string]*botSocialMemoryEntry),
 		areaReplyNextAt: make(map[[3]int]time.Time),
-		playerPrefs:     make(map[uint16]*botPlayerRuntimePrefs),
-		marketPriceBps:  make(map[uint32]int64),
+		playerPrefs:            make(map[uint16]*botPlayerRuntimePrefs),
+		marketPriceBps:         make(map[uint32]int64),
+		stashedPartyCompanions: make(map[uint16]*botStashedPartyGroup),
 	}
 	for _, item := range bot90CNMarketCatalog {
 		rt.marketPriceBps[item.ItemID] = 10000
@@ -1142,6 +1147,9 @@ func (rt *botEcosystemRuntime) syncActiveHumanChannel() {
 
 	s := rt.service
 	for _, b := range all {
+		if !b.IsDisjoint && rt.isBotInActiveParty(b.CharID) {
+			continue
+		}
 		if b.Session != nil {
 			s.closeCurrentExpertJobStoreSession(b.Session, true)
 		}
@@ -1173,7 +1181,7 @@ func (rt *botEcosystemRuntime) tickBotWandering() {
 
 	// Move ~25% of bots per tick so town streets feel naturally alive rather than synchronized robots.
 	for _, b := range bots {
-		if b.Session == nil || rand.IntN(4) != 0 {
+		if b.Session == nil || rand.IntN(4) != 0 || rt.isBotInActiveParty(b.CharID) {
 			continue
 		}
 		tx, ty := rt.randomPointInArea(b.TownID, b.AreaID)
@@ -1354,12 +1362,14 @@ func (rt *botEcosystemRuntime) run() {
 	syncCancel()
 
 	wanderTicker := time.NewTicker(4 * time.Second)
+	partyFollowTicker := time.NewTicker(1500 * time.Millisecond)
 	chatterTicker := time.NewTicker(18 * time.Second)
 	channelSyncTicker := time.NewTicker(12 * time.Second)
 	marketTicker := time.NewTicker(45 * time.Second)
 	scammerTicker := time.NewTicker(12 * time.Minute)
 	defer func() {
 		wanderTicker.Stop()
+		partyFollowTicker.Stop()
 		chatterTicker.Stop()
 		channelSyncTicker.Stop()
 		marketTicker.Stop()
@@ -1373,6 +1383,8 @@ func (rt *botEcosystemRuntime) run() {
 			return
 		case <-wanderTicker.C:
 			rt.tickBotWandering()
+		case <-partyFollowTicker.C:
+			rt.tickBotPartyFollow()
 		case <-channelSyncTicker.C:
 			rt.syncActiveHumanChannel()
 			tickCount++

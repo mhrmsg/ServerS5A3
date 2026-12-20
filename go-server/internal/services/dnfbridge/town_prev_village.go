@@ -469,6 +469,7 @@ func (s *Service) handleCurrentPrevVillage(session *gameSession, requestBody []b
 		"map_path", targetArea.MapPath,
 		"landing_source", landingSource,
 		"finish_loading_state_rearmed", true)
+	s.onHumanTownAreaChangedFollowBots(session, origin.TownID, origin.AreaID, int16(origin.PositionX), int16(origin.PositionY), 0)
 	return nil
 }
 

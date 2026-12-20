@@ -266,6 +266,9 @@ func (s *Service) handleOnlineRequestPeer(session *gameSession, typ uint16, body
 		}
 		return nil
 	}
+	if targetIdentity.session.isVirtualBot {
+		return s.handleVirtualBotPeerRequest(session, sourceIdentity, targetIdentity, typ, parsed, ordinary)
+	}
 	// The native Join menu may address any visible member. Consent belongs
 	// to the current leader, not necessarily the clicked actor.
 	if ordinary {
@@ -366,6 +369,7 @@ func (s *Service) handleOnlineLeaveParty(session *gameSession, typ uint16) error
 		}
 	}
 	nextState, result, removed := s.leaveManagedRuntimeParty(identity, "client_leave_party_op13")
+	defer s.pruneBotOnlyRuntimeParties()
 	if !removed && result.Reason == "raid_starting" {
 		return s.answerPartyCommandRejection(session, typ, "leave_party", walkoutPartyFailureInvalid,
 			"source_char_id", sourceID,
@@ -556,6 +560,7 @@ func (s *Service) handleOnlineWalkoutPartyMember(session *gameSession, typ uint1
 		return s.sendPartyCommandFailure(session, typ, walkoutPartyFailureInvalid)
 	}
 	s.logRuntimePartyMembershipRemoved("leader_kick_walkout", target.UserID, target.SessionGeneration, kickedSnapshot, result)
+	defer s.pruneBotOnlyRuntimeParties()
 	nextState := s.publishRuntimePartyMembershipSnapshot(result.Party)
 	if err := s.sendGameUpperRawClassCodec(session, typ, []byte{1}, dnfproto.DefaultChannelClassification, true); err != nil {
 		return err
@@ -2193,6 +2198,11 @@ func (s *Service) sendCurrentPartyRecordProjectionWithLoadingOwner(
 		return false, nil
 	}
 	membershipCurrent := s.currentPartyProjectionMembershipGuard(actorIdentity, &state)
+	if receiver != nil && receiver.isVirtualBot {
+		return s.boundGameSessionCharacterCurrent(receiverIdentity) &&
+			s.boundGameSessionCharacterCurrent(actorIdentity) &&
+			membershipCurrent() && routeCurrent(), nil
+	}
 	receiverOwnerChannel := receiver.townActorOwnerChannel
 	// 2026-09-27：默认分支原本直接用会话里**存下的** owner 字段（常驻频道 10 ✗），
 	// 与客户端当前频道（252）不一致 ⇒ 客户端 mode0-owner-compare 对远端 actor 行无限重试

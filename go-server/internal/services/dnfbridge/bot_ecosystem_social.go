@@ -16,6 +16,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"longheng.io/server/internal/modules/dnf/profession"
+	dnfquest "longheng.io/server/internal/modules/dnf/quest"
 	dnfrepo "longheng.io/server/internal/modules/dnf/repository"
 )
 
@@ -668,7 +670,7 @@ func (s *Service) tryHandleBotSlashCommand(
 	}
 	cmd := strings.ToLower(fields[0])
 	switch cmd {
-	case "/bot", "/ai", "/帮助", "/助战", "/小队", "/乱入", "/市场":
+	case "/bot", "/ai", "/帮助", "/组队", "/拉人", "/假人组队", "/退队", "/解散", "/助战", "/小队", "/乱入", "/市场", "/主线", "/解锁":
 	default:
 		return false, nil
 	}
@@ -688,6 +690,24 @@ func (s *Service) tryHandleBotSlashCommand(
 	}
 
 	switch cmd {
+	case "/组队", "/拉人", "/假人组队":
+		desired := 3
+		if n, parseErr := strconv.Atoi(arg); parseErr == nil && n >= 1 && n <= 3 {
+			desired = n
+		}
+		cnt, names, err := rt.quickAssembleBotPartyForSession(session, desired)
+		if err != nil {
+			rt.sendSystemWhisperToPlayer(session, "组队助手", fmt.Sprintf("召集假人入队提示：%v", err))
+		} else {
+			rt.sendSystemWhisperToPlayer(session, "组队助手", fmt.Sprintf("已召集 %d 名冒险家【%s】加入你的队伍！直接走传送门进图即可零卡顿自动随同作战（无需消耗人偶）~", cnt, strings.Join(names, "、")))
+		}
+	case "/退队", "/解散":
+		removed := rt.dismissBotsFromPlayerParty(session)
+		if removed > 0 {
+			rt.sendSystemWhisperToPlayer(session, "组队助手", fmt.Sprintf("已请离 %d 名假人队友，恢复单人状态。", removed))
+		} else {
+			rt.sendSystemWhisperToPlayer(session, "组队助手", "当前队伍中没有假人队友。")
+		}
 	case "/助战":
 		if err := rt.mailCompanionContractPack(charID, character.Name); err != nil {
 			rt.sendSystemWhisperToPlayer(session, "助战指挥官", fmt.Sprintf("助战补给发送失败：%v", err))
@@ -737,15 +757,140 @@ func (s *Service) tryHandleBotSlashCommand(
 				rt.currentMarketQuote(10099829), rt.currentMarketQuote(3331), rt.currentMarketQuote(3242),
 			))
 		}
+	case "/主线", "/解锁":
+		cleared, cutoff, err := s.sweepMainStoryQuestsForSession(session, character)
+		if err != nil {
+			rt.sendSystemWhisperToPlayer(session, "使命向导", fmt.Sprintf("主线清理失败：%v", err))
+		} else if cleared == 0 {
+			rt.sendSystemWhisperToPlayer(session, "使命向导", fmt.Sprintf("当前Lv.%d及以下的前置主线与城镇区域门槛均已全部解锁完毕！", cutoff))
+		} else {
+			rt.sendSystemWhisperToPlayer(session, "使命向导", fmt.Sprintf("已一键完成Lv.%d及以下前置主线共%d条，对应等级城镇与新区域已全部解锁！", cutoff, cleared))
+		}
 	default: // /bot, /ai, /帮助
 		rt.mu.Lock()
 		tCnt, dCnt, oCnt := len(rt.townBots), len(rt.disjointBots), len(rt.offlineClones)
 		rt.mu.Unlock()
 		prefs := rt.prefsForPlayer(charID)
 		rt.sendSystemWhisperToPlayer(session, "生态中枢", fmt.Sprintf(
-			"在线假人%d名 | 11级免费分解机%d台 | 离线真身%d名 | 小队养成:%t | 强敌乱入:%t | PK积分:%d。指令：/助战 /小队 /乱入 /市场 [甩卖]",
+			"在线假人%d名 | 11级免费分解机%d台 | 离线真身%d名 | 小队养成:%t | 强敌乱入:%t | PK积分:%d。指令：/组队 [1-3] /退队 /助战 /主线 /小队 /乱入 /市场 [甩卖]",
 			tCnt, dCnt, oCnt, prefs.SquadSyncEnabled, prefs.IntrusionEnabled, prefs.PVPRating,
 		))
 	}
 	return true, nil
+}
+
+func (s *Service) sweepMainStoryQuestsForSession(session *gameSession, character dnfrepo.CharacterRecord) (int, int, error) {
+	if s == nil || session == nil || session.selectedCharacterID == 0 {
+		return 0, 0, fmt.Errorf("未绑定在线角色")
+	}
+	if character.Level <= 1 {
+		return 0, 0, fmt.Errorf("Lv.2以上角色才可使用主线一键解锁")
+	}
+	repos, ok := s.repositoryGroup()
+	if !ok || repos.CharacterSettlement == nil || repos.Quest == nil {
+		return 0, 0, fmt.Errorf("任务仓储未就绪")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	quests, err := s.loadQuestCatalog(ctx)
+	if err != nil || quests == nil {
+		return 0, 0, fmt.Errorf("任务目录加载失败")
+	}
+	job, err := strconv.Atoi(strings.TrimSpace(character.Job))
+	if err != nil {
+		return 0, 0, fmt.Errorf("职业编码无效")
+	}
+	grow, valid := dnfrepo.CharacterGrowTypeInDomain(character)
+	if !valid {
+		return 0, 0, fmt.Errorf("转职成长阶段无效")
+	}
+	now := s.gameplayNow()
+	charIDStr := strconv.Itoa(int(session.selectedCharacterID))
+
+	// Ensure already-advanced characters (e.g. migrated accounts) have their Lv.15
+	// Origin 1st-job epic gate (6931..7002 / 7104) marked completed before sweeping.
+	firstBranch, _ := profession.Decode(byte(grow))
+	if firstBranch > 0 {
+		if d3155, ok3155 := quests.Find(3155); ok3155 {
+			dummy3153 := dnfrepo.QuestRecord{States: map[int64]dnfrepo.QuestState{3153: {Status: "completed"}}}
+			baseElig := dnfquest.CharacterEligibility{Level: 15, Job: job, GrowType: 0}
+			var matchedFQ *dnfquest.Definition
+			for _, grp := range d3155.PreRequiredGroups {
+				for _, pid := range grp {
+					pd, exists := quests.Find(pid)
+					if !exists {
+						continue
+					}
+					req, pErr := profession.ParseReward(pd.JobChangeQuest, pd.RewardType, pd.RewardIntData)
+					if pErr != nil || req.Kind != profession.KindClassChange || req.GrowNumber != firstBranch {
+						continue
+					}
+					if _, accErr := quests.PlanAccept(baseElig, dummy3153, pd.ID); accErr != nil {
+						continue
+					}
+					matchedFQ = &pd
+					break
+				}
+				if matchedFQ != nil {
+					break
+				}
+			}
+			if matchedFQ != nil {
+				_ = repos.CharacterSettlement.WithinCharacterSettlement(ctx, charIDStr, func(tx dnfrepo.Group) error {
+					rec, found, lErr := tx.Quest.Load(ctx, charIDStr)
+					if lErr != nil {
+						return lErr
+					}
+					if !found {
+						rec = dnfrepo.QuestRecord{CharacterID: charIDStr}
+					}
+					if rec.States == nil {
+						rec.States = map[int64]dnfrepo.QuestState{}
+					}
+					if st, exists := rec.States[matchedFQ.ID]; exists && strings.EqualFold(st.Status, "completed") {
+						return nil
+					}
+					rec.CharacterID = charIDStr
+					rec.States[matchedFQ.ID] = dnfrepo.QuestState{
+						Status:    "completed",
+						UpdatedAt: now,
+						Extra: map[string]string{
+							"pvf_path":             matchedFQ.Path,
+							"quest_type":           matchedFQ.Type,
+							"reward_state":         "granted",
+							"auto_completed":       "true",
+							"auto_complete_reason": "already_achieved_first_job_gate",
+						},
+					}
+					rec.UpdatedAt = now
+					return dnfrepo.SaveQuestFields(ctx, tx.Quest, rec, dnfrepo.QuestFieldStates)
+				})
+			}
+		}
+	}
+
+	cutoff := character.Level - 1
+	if cutoff > 89 {
+		cutoff = 89
+	}
+	owner, err := dnfquest.NewOwner(repos)
+	if err != nil {
+		return 0, cutoff, err
+	}
+	elig := dnfquest.CharacterEligibility{Level: character.Level, Job: job, GrowType: grow}
+	res, err := owner.ApplyCouponMainQuestClear(ctx, quests, dnfquest.CouponClearInput{
+		CharacterID: charIDStr,
+		Eligibility: elig,
+		CutoffLevel: cutoff,
+		Scope:       dnfquest.CouponClearScopeMainStorySweep,
+		ClearedAt:   now,
+	})
+	if err != nil {
+		return 0, cutoff, err
+	}
+	allChanged := append(append([]int64(nil), res.ChangedQuestIDs...), res.ChangedLinkedSubIDs...)
+	if len(allChanged) > 0 {
+		_ = s.sendCommittedStorySweepSnapshots(session, character, res.PostCommitQuest, allChanged, "bot_slash_sweep")
+	}
+	return len(allChanged), cutoff, nil
 }

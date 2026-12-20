@@ -34,8 +34,8 @@ const (
 	// 现场两种贡献类型：AI 角色（人偶本体）与怪物阵营（人偶的召唤物）。
 	currentDungeonPuppetContributionKindAICharacter = uint16(0x111)
 	currentDungeonPuppetContributionKindMonster     = uint16(0x211)
-	// 同一房间内允许出现的召唤物键上限（人偶可能连续召唤，且每台各有自己的键）。
-	currentDungeonPuppetLeaseKeysPerRoom = 32
+	// 同一房间内允许出现的召唤物键上限（人偶可能连续召唤，且每台各有自己的键；3名AI队友同房联合作战需更大预算）。
+	currentDungeonPuppetLeaseKeysPerRoom = 96
 	// 每房最多回发多少条"客户端独有怪"的死亡通知（地图 act 召唤，服务端无实体）。
 	currentDungeonPuppetNotificationOnlyLimit = 64
 	// [summon apc] 缺省寿命；28 号该段写的是 900000ms。

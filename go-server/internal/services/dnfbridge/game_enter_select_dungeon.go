@@ -464,7 +464,7 @@ func (s *Service) synchronizeRuntimePartyMembersEnterSelect(initiator *gameSessi
 		}
 		identity, ok := s.onlineGameSessionCharacterSnapshot(member.UserID)
 		follower := identity.session
-		if !ok || follower == initiator {
+		if !ok || follower == initiator || follower == nil || follower.isVirtualBot {
 			continue
 		}
 		followerState := runtimePartyStateSnapshot(follower)

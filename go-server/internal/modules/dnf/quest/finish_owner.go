@@ -351,6 +351,19 @@ func (o *Owner) ApplyFinishSettlement(
 		questFields := []dnfrepo.QuestField{field}
 		var terminalChildren []finishTerminalChild
 		if isActiveQuestStatus(state.Status) && input.SingleQuestCoupon == nil {
+			if normalizeQuestTag(definition.Type) == "meet npc" && len(definition.IntData) <= 1 && state.ProgressValue == 1 {
+				// Same-NPC dialogue quests (e.g. 3155 赛丽亚的决心: npc=1, complete_npc=-1,
+				// [meet npc] 1) enable the client "任务完成" button immediately inside the
+				// open NPC dialog even when op33 was not emitted separately.
+				state.ProgressValue = 0
+				state.UpdatedAt = now
+				switch field {
+				case dnfrepo.QuestFieldStates:
+					quests.States[input.QuestID] = state
+				case dnfrepo.QuestFieldProgress:
+					quests.Progress[input.QuestID] = state
+				}
+			}
 			decision := planFinishQuestClear(catalog, &quests, input.QuestID, now)
 			if decision.clear {
 				if decision.trigger != 0 {

@@ -741,7 +741,13 @@ func (s *Service) loadOrBuildTownDisplayMode0(
 ) (townMode0CacheEntry, bool, error) {
 	m := s.onlinePlayers
 	buildEntry := func(remoteOwner byte) (townMode0CacheEntry, error) {
-		buildCtx, err := s.currentRemoteActorEquipmentSnapshot(ctx, actor.Session, actor.CharacterID)
+		baseCtx := context.Background()
+		if ctx != nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		boundedCtx, cancelBuild := context.WithTimeout(baseCtx, createWriteTimeout)
+		defer cancelBuild()
+		buildCtx, err := s.currentRemoteActorEquipmentSnapshot(boundedCtx, actor.Session, actor.CharacterID)
 		if err != nil {
 			return townMode0CacheEntry{}, err
 		}
@@ -777,6 +783,10 @@ func (s *Service) loadOrBuildTownDisplayMode0(
 		}, nil
 	}
 
+	waitLimit := createWriteTimeout
+	if waitLimit <= 0 {
+		waitLimit = 3 * time.Second
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		key.appearanceRev = currentCrossSceneAppearanceRevision(actor.Session)
 		if entry, hit := m.lookupMode0Cache(key, actorAccountID); hit {
@@ -788,8 +798,10 @@ func (s *Service) loadOrBuildTownDisplayMode0(
 		}
 		if existing, waiting := m.mode0Inflight[key]; waiting {
 			m.mode0CacheMu.Unlock()
+			waitTimer := time.NewTimer(waitLimit)
 			select {
 			case <-existing.done:
+				waitTimer.Stop()
 				if existing.err == nil && existing.valid && existing.entry.accountID == actorAccountID {
 					return existing.entry, true, nil
 				}
@@ -800,7 +812,15 @@ func (s *Service) loadOrBuildTownDisplayMode0(
 					return townMode0CacheEntry{}, false, existing.err
 				}
 				continue
+			case <-waitTimer.C:
+				m.mode0CacheMu.Lock()
+				if m.mode0Inflight[key] == existing {
+					delete(m.mode0Inflight, key)
+				}
+				m.mode0CacheMu.Unlock()
+				return townMode0CacheEntry{}, false, context.DeadlineExceeded
 			case <-ctx.Done():
+				waitTimer.Stop()
 				return townMode0CacheEntry{}, false, ctx.Err()
 			}
 		}
@@ -808,34 +828,52 @@ func (s *Service) loadOrBuildTownDisplayMode0(
 		m.mode0Inflight[key] = flight
 		m.mode0CacheMu.Unlock()
 
-		var built townMode0CacheEntry
-		var buildErr error
-		func() {
+		type buildResult struct {
+			entry townMode0CacheEntry
+			err   error
+		}
+		resCh := make(chan buildResult, 1)
+		go func(owner byte, expectedRev uint64) {
+			var built townMode0CacheEntry
+			var buildErr error
 			defer func() {
 				m.mode0CacheMu.Lock()
 				if m.mode0Inflight[key] == flight {
 					delete(m.mode0Inflight, key)
 				}
+				if buildErr != nil {
+					flight.err = buildErr
+				} else if currentCrossSceneAppearanceRevision(actor.Session) == expectedRev &&
+					s.boundGameSessionCharacterCurrent(actorIdentity) {
+					m.storeMode0Cache(key, built)
+					flight.entry = built
+					flight.valid = true
+				} else {
+					flight.entry = built
+				}
 				m.mode0CacheMu.Unlock()
 				close(flight.done)
+				resCh <- buildResult{entry: built, err: buildErr}
 			}()
-			built, buildErr = buildEntry(key.remoteOwner)
-			if buildErr != nil {
-				flight.err = buildErr
-				return
+			built, buildErr = buildEntry(owner)
+		}(key.remoteOwner, key.appearanceRev)
+
+		guardTimer := time.NewTimer(waitLimit)
+		select {
+		case res := <-resCh:
+			guardTimer.Stop()
+			return res.entry, false, res.err
+		case <-guardTimer.C:
+			m.mode0CacheMu.Lock()
+			if m.mode0Inflight[key] == flight {
+				delete(m.mode0Inflight, key)
 			}
-			// Only publish to cache if actor binding and appearance revision did not
-			// change while the repository snapshot was being built.
-			if currentCrossSceneAppearanceRevision(actor.Session) == key.appearanceRev &&
-				s.boundGameSessionCharacterCurrent(actorIdentity) {
-				m.storeMode0Cache(key, built)
-				flight.entry = built
-				flight.valid = true
-			} else {
-				flight.entry = built
-			}
-		}()
-		return built, false, buildErr
+			m.mode0CacheMu.Unlock()
+			return townMode0CacheEntry{}, false, context.DeadlineExceeded
+		case <-ctx.Done():
+			guardTimer.Stop()
+			return townMode0CacheEntry{}, false, ctx.Err()
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return townMode0CacheEntry{}, false, err

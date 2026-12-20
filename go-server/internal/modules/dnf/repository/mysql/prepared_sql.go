@@ -98,25 +98,33 @@ func (a *PreparedSQLDB) ExecContext(ctx context.Context, query string, args ...a
 }
 
 func (a *PreparedSQLDB) QueryContext(ctx context.Context, query string, args ...any) (SQLRows, error) {
-	s, err := a.statement(ctx, query)
+	qctx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s, err := a.statement(qctx, query)
 	if err != nil {
 		return nil, err
 	}
 	if s == nil {
-		return a.SQLDBAdapter.QueryContext(ctx, query, args...)
+		return a.SQLDBAdapter.QueryContext(qctx, query, args...)
 	}
-	return s.QueryContext(ctx, args...)
+	return s.QueryContext(qctx, args...)
 }
 
 func (a *PreparedSQLDB) QueryRowContext(ctx context.Context, query string, args ...any) SQLRow {
-	s, err := a.statement(ctx, query)
+	qctx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return errorRow{err}
+	}
+	s, err := a.statement(qctx, query)
 	if err != nil {
 		return errorRow{err}
 	}
 	if s == nil {
-		return a.SQLDBAdapter.QueryRowContext(ctx, query, args...)
+		return a.SQLDBAdapter.QueryRowContext(qctx, query, args...)
 	}
-	return s.QueryRowContext(ctx, args...)
+	return s.QueryRowContext(qctx, args...)
 }
 
 // Close releases statements only; the caller retains ownership of the pool.

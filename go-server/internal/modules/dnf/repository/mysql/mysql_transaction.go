@@ -40,27 +40,35 @@ func (db sqlTransactionDB) rawExecContext(ctx context.Context, query string, arg
 }
 
 func (db sqlTransactionDB) rawQueryContext(ctx context.Context, query string, args ...any) (SQLRows, error) {
-	s, err := db.preparedStatement(ctx, query)
+	qctx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s, err := db.preparedStatement(qctx, query)
 	if err != nil {
 		return nil, err
 	}
 	if s != nil {
-		rows, err := s.QueryContext(ctx, args...)
+		rows, err := s.QueryContext(qctx, args...)
 		db.forgetFailedStatement(query, s, err)
 		return rows, err
 	}
-	return db.tx.QueryContext(ctx, query, args...)
+	return db.tx.QueryContext(qctx, query, args...)
 }
 
 func (db sqlTransactionDB) rawQueryRowContext(ctx context.Context, query string, args ...any) SQLRow {
-	s, err := db.preparedStatement(ctx, query)
+	qctx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return errorRow{err}
+	}
+	s, err := db.preparedStatement(qctx, query)
 	if err != nil {
 		return errorRow{err}
 	}
 	if s != nil {
-		return transactionPreparedRow{row: s.QueryRowContext(ctx, args...), database: db, query: query, statement: s}
+		return transactionPreparedRow{row: s.QueryRowContext(qctx, args...), database: db, query: query, statement: s}
 	}
-	return db.tx.QueryRowContext(ctx, query, args...)
+	return db.tx.QueryRowContext(qctx, query, args...)
 }
 
 func (db sqlTransactionDB) PingContext(ctx context.Context) error {

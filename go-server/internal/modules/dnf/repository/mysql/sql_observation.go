@@ -127,13 +127,18 @@ type ObservedSQLDB struct {
 
 func (a *ObservedSQLDB) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
 	start := a.Observation.start()
+	txCtx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		a.Observation.finish(0, sqlObserveBegin, start, 0, err)
+		return nil, err
+	}
 	b, ok := a.SQLDB.(sqlTxBeginner)
 	if !ok {
 		err := errors.New("observed SQL database cannot begin transactions")
 		a.Observation.finish(0, sqlObserveBegin, start, 0, err)
 		return nil, err
 	}
-	tx, err := b.BeginTx(ctx, opts)
+	tx, err := b.BeginTx(txCtx, opts)
 	a.Observation.finish(0, sqlObserveBegin, start, 0, err)
 	return tx, err
 }
@@ -149,12 +154,20 @@ func (a *ObservedSQLDB) ExecContext(ctx context.Context, q string, args ...any) 
 }
 func (a *ObservedSQLDB) QueryContext(ctx context.Context, q string, args ...any) (SQLRows, error) {
 	start := a.Observation.start()
-	rows, err := a.SQLDB.QueryContext(ctx, q, args...)
+	qctx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return observedRows(a.Observation, 0, start, nil, err, sqlFamily(q))
+	}
+	rows, err := a.SQLDB.QueryContext(qctx, q, args...)
 	return observedRows(a.Observation, 0, start, rows, err, sqlFamily(q))
 }
 func (a *ObservedSQLDB) QueryRowContext(ctx context.Context, q string, args ...any) SQLRow {
 	start := a.Observation.start()
-	row := a.SQLDB.QueryRowContext(ctx, q, args...)
+	qctx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return observedRow(a.Observation, 0, start, errorRow{err: err}, sqlFamily(q))
+	}
+	row := a.SQLDB.QueryRowContext(qctx, q, args...)
 	return observedRow(a.Observation, 0, start, row, sqlFamily(q))
 }
 func (a *ObservedSQLDB) PingContext(ctx context.Context) error {

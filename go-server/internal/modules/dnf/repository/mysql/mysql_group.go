@@ -49,12 +49,26 @@ func (a SQLDBAdapter) ExecContext(ctx context.Context, query string, args ...any
 	return a.DB.ExecContext(ctx, query, args...)
 }
 
+func detachGo127RowsCancel(ctx context.Context) (context.Context, error) {
+	if ctx == nil {
+		return context.Background(), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return context.WithoutCancel(ctx), nil
+}
+
 // QueryContext 执行 MySQL 多行查询。
 func (a SQLDBAdapter) QueryContext(ctx context.Context, query string, args ...any) (SQLRows, error) {
 	if a.DB == nil {
 		return nil, ErrMySQLDBRequired
 	}
-	return a.DB.QueryContext(ctx, query, args...)
+	qctx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return a.DB.QueryContext(qctx, query, args...)
 }
 
 // QueryRowContext 执行 MySQL 单行查询。
@@ -62,7 +76,11 @@ func (a SQLDBAdapter) QueryRowContext(ctx context.Context, query string, args ..
 	if a.DB == nil {
 		return errorRow{err: ErrMySQLDBRequired}
 	}
-	return a.DB.QueryRowContext(ctx, query, args...)
+	qctx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return errorRow{err: err}
+	}
+	return a.DB.QueryRowContext(qctx, query, args...)
 }
 
 // PingContext 检查 MySQL 连接是否可用。
@@ -79,7 +97,11 @@ func (a SQLDBAdapter) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql
 	if a.DB == nil {
 		return nil, ErrMySQLDBRequired
 	}
-	return a.DB.BeginTx(ctx, options)
+	txCtx, err := detachGo127RowsCancel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return a.DB.BeginTx(txCtx, options)
 }
 
 // MySQLGroupOptions 描述 DNF MySQL 仓储的区服数据库计划和表名前缀。
