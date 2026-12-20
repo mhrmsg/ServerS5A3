@@ -1,6 +1,15 @@
-// BotPartyAI.cpp — 90CN V221 Native Client Companion Plugin (Option B, v2.5)
+// BotPartyAI.cpp — 90CN V221 Native Client Companion Plugin (Option B, v2.6)
 // Loaded automatically by RS.dll via GameGaurd.ini [Plugins] -> ClientPatchPluginInit().
 // Zero modification to DNF.exe or Script.pvf on disk (preserves ExeSha256 & PvfSha256).
+//
+// v2.6 Heap-Safety Architecture (fixes 0xC0000374 STATUS_HEAP_CORRUPTION):
+//  1. Never mutates std::map<uint32_t, int> red-black tree keys at 0x056CB738; leaves the 3 distinct
+//     carrier APC codes (424 / 5311 / 25301) intact for BST ordering and cross-room persistence,
+//     redirecting carrierApcCode -> targetApcCode strictly inside CreatePlayerAPC (0x030C5F30).
+//  2. Replaces post-init manual CItem/CAvatarItem replacement with pre-init CAICharacterSpec patching
+//     at 0x027658D7 inside CUserCharac::InitAPCFromSpec (using DNF.exe's own vector<AvatarPair>::operator=
+//     0x02922DC0 and in-place weapon spec substitution) before any CItem/CAvatarItem is allocated.
+//  3. Never dereferences or mutates CUserCharac pointers from the 100ms Win32 WM_TIMER callback.
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -25,7 +34,6 @@ constexpr unsigned kMaxAvatarSlots        = 12;
 constexpr unsigned kMaxSpawnRetries       = 10;
 constexpr uint16_t kVirtualBotIdFloor     = 45000;
 constexpr int      kEquipSlotWeapon       = 0x0C;
-constexpr int      kEquipSlotAutoFromSpec = 0x1A;
 
 // Verified V221 DNF.exe (ImageBase = 0x00400000) native addresses
 constexpr uintptr_t kAddrExeImageBase           = 0x00400000;
@@ -55,28 +63,18 @@ constexpr uintptr_t kAddrNotifyPeerConnectedUI  = 0x027253E0; // void __cdecl(in
 constexpr uintptr_t kAddrGetDungeonLoadingMgr   = 0x0139FA80; // void* __cdecl()
 constexpr uintptr_t kAddrSetPeerLoadingProgress = 0x0139F1D0; // void __thiscall(void* mgr, int slot, int pct)
 
-// True V221 Player-APC Engine (`aicharacter/aicharacter.lst` = 0x06746314, verified via live CUserCharac vtables!)
-constexpr uintptr_t kAddrPlayerAPCLstTable      = 0x06746314; // Real aicharacter.lst (0x06744958 is monster.lst!)
+// True V221 Player-APC Engine (`aicharacter/aicharacter.lst` = 0x06746314)
+constexpr uintptr_t kAddrPlayerAPCLstTable      = 0x06746314; // Real aicharacter.lst
 constexpr uintptr_t kAddrLstTableLookup         = 0x039047B0; // const wchar_t* __thiscall(void* table, uint32_t id)
-constexpr uintptr_t kAddrPendingAPCListHead     = 0x056CB740; // std::list::_Myhead (0x056CB738 + 8)
-constexpr uintptr_t kAddrPendingAPCListSize     = 0x056CB744; // std::list::_Mysize (0x056CB738 + 12)
-constexpr uintptr_t kAddrProcessPendingAPCs     = 0x02658880; // void __cdecl() — drains [0x056CB738] ([node+0x0C]=apcCode, [node+0x10]=lv)
 constexpr uintptr_t kAddrCreatePlayerAPC        = 0x030C5F30; // void* __cdecl(uint32_t apcCode) — instantiates exact Job 0..14 CUserCharac
 constexpr uintptr_t kAddrSetPlayerAPCLevel      = 0x0274CC50; // void __thiscall(void* userCharac, int level) -> [actor+0x6FA8]
 constexpr uintptr_t kAddrPlayerAPCInitFromSpec  = 0x02765020; // bool __thiscall(void* userCharac) — parses .aic, sets [actor+0xD98], equips .aic items
-constexpr uintptr_t kAddrPlayerAPCNameCallSite  = 0x027658D7; // E8 C4 A4 CF FD (call 0x0045FDA0 writing [actor+0xD98] overhead floating nameplate!)
+constexpr uintptr_t kAddrPlayerAPCNameCallSite  = 0x027658D7; // E8 C4 A4 CF FD (call 0x0045FDA0 writing [actor+0xD98] before item allocation!)
 
-// Dynamic CUserCharac native PVF item factory, CAvatarInventory ([actor+0x64BC]), & weapon mounting
-// (Exact 1:1 native sequence verified from CUserCharac::InitAPCFromSpec 0x02765D4F..0x027662C4 — zero double-free!)
+// Native CAICharacterSpec ([actor+0x6CA8]) pre-init validation & avatar vector assignment
 constexpr uintptr_t kAddrDataManagerGlobal      = 0x056A36E8; // CDataManager*
 constexpr uintptr_t kAddrGetItemScript          = 0x03754450; // void* __thiscall(void* dataMgr, uint32_t itemId, int flag)
-constexpr uintptr_t kAddrGetItemRngSeed         = 0x03283780; // int __cdecl(int seedPtrOrZero)
-constexpr uintptr_t kAddrItemSpecCtor           = 0x024319C0; // void* __thiscall(void* buf, int rngSeed) [ret 4]
-constexpr uintptr_t kAddrAvatarSpecCtor         = 0x02434AF0; // void* __thiscall(void* buf, 23 int args) [ret 0x5C]
-constexpr uintptr_t kAddrItemSpecDtor           = 0x00985650; // void __thiscall(void* buf)
-constexpr uintptr_t kAddrCreateItemFromPVF      = 0x02A32B30; // void* __cdecl(uint32_t itemId, void* specPtr, int a3, int a4)
-constexpr uintptr_t kAddrAvatarInvClear         = 0x025F3F10; // void __thiscall(void* avatarInv) — clears [inv+0x58] & [actor+0x3408] atomically
-constexpr uintptr_t kAddrAvatarInvEquipSlot     = 0x025F04E0; // bool __thiscall(void* avatarInv, uint32_t slotIdx, void* avItem, int a3, int a4) [ret 0x10]
+constexpr uintptr_t kAddrAvatarSpecVecAssign    = 0x02922DC0; // void* __thiscall(void* dstVec, const void* srcVec) [ret 4]
 
 #pragma pack(push, 1)
 struct WireCompanionEntry {
@@ -110,45 +108,59 @@ struct WirePacketBPA1 {
 static_assert(sizeof(WireCompanionEntry) == 160, "WireCompanionEntry must be 160 bytes");
 static_assert(sizeof(WirePacketBPA1) == 512, "WirePacketBPA1 must be 512 bytes");
 
+struct AvatarSpecPair {
+    uint32_t itemId;
+    uint32_t option;
+};
+static_assert(sizeof(AvatarSpecPair) == 8, "AvatarSpecPair must be 8 bytes");
+
+// Matches MSVC 32-bit _SECURE_SCL=1 20-byte std::vector layout read by 0x02922DC0 (+0x04=_Myfirst, +0x08=_Mylast, +0x0C=_Myend)
+struct MsvcVectorView {
+    uintptr_t        proxy;
+    AvatarSpecPair*  first;
+    AvatarSpecPair*  last;
+    AvatarSpecPair*  end;
+    uint32_t         alval;
+};
+static_assert(sizeof(MsvcVectorView) == 20, "MsvcVectorView must be 20 bytes");
+
 struct CompanionRuntimeSlot {
-    uint32_t puppetItemId;
-    uint32_t carrierApcCode;
-    uint32_t targetApcCode;
-    uint16_t botCharId;
-    uint8_t  botLevel;
-    uint8_t  botJob;
-    uint8_t  botGrowType;
-    uint8_t  avatarCount;
-    uint32_t weaponItemId;
-    uint32_t avatarItemIds[kMaxAvatarSlots];
-    wchar_t  botName[32];
-    wchar_t  origApcName[64];
-    void*    boundActor;
-    void*    lastEquippedActor;
-    unsigned spawnAttempts;
-    DWORD    lastAttemptAt;
-    bool     spawnConfirmed;
+    uint32_t  puppetItemId;
+    uint32_t  carrierApcCode;
+    uint32_t  targetApcCode;
+    uint16_t  botCharId;
+    uint8_t   botLevel;
+    uint8_t   botJob;
+    uint8_t   botGrowType;
+    uint8_t   avatarCount;
+    uint32_t  weaponItemId;
+    uint32_t  avatarItemIds[kMaxAvatarSlots];
+    wchar_t   botName[32];
+    wchar_t   origApcName[64];
+    void*     boundActor;
+    uintptr_t boundVtable;
+    unsigned  spawnAttempts;
+    DWORD     lastAttemptAt;
+    bool      hasSpawnedOnce;
+    bool      spawnConfirmed;
 };
 
-using LstTableLookupFn       = const wchar_t* (__thiscall*)(void*, uint32_t);
-using ProcessPendingAPCsFn   = void           (__cdecl*)();
-using CreatePlayerAPCFn      = void*          (__cdecl*)(uint32_t);
-using PlayerAPCInitSpecFn    = bool           (__thiscall*)(void*);
-using ChatSystemMessageFn    = void           (__thiscall*)(void*, const wchar_t*, unsigned, unsigned, int, int, int, int, int);
+using LstTableLookupFn    = const wchar_t* (__thiscall*)(void*, uint32_t);
+using CreatePlayerAPCFn   = void*          (__cdecl*)(uint32_t);
+using PlayerAPCInitSpecFn = bool           (__thiscall*)(void*);
+using ChatSystemMessageFn = void           (__thiscall*)(void*, const wchar_t*, unsigned, unsigned, int, int, int, int, int);
 
-static HMODULE              g_selfModule             = nullptr;
-static bool                 g_debugLogEnabled        = false;
-static wchar_t              g_logFilePath[MAX_PATH]  = {};
-static DWORD                g_uiThreadId             = 0;
-static UINT_PTR             g_uiTimerId              = 0;
-static bool                 g_inTick                 = false;
-static void*                g_registeredController   = nullptr;
-static uint8_t*             g_trampolinePage         = nullptr;
-static LstTableLookupFn     g_origLstTableLookup     = nullptr;
-static ProcessPendingAPCsFn g_origProcessPendingAPCs = nullptr;
-static CreatePlayerAPCFn    g_origCreatePlayerAPC    = nullptr;
-static PlayerAPCInitSpecFn  g_origPlayerAPCInitSpec  = nullptr;
-static ChatSystemMessageFn  g_origChatSystemMessage  = nullptr;
+static HMODULE              g_selfModule            = nullptr;
+static bool                 g_debugLogEnabled       = false;
+static wchar_t              g_logFilePath[MAX_PATH] = {};
+static DWORD                g_uiThreadId            = 0;
+static UINT_PTR             g_uiTimerId             = 0;
+static bool                 g_inTick                = false;
+static void*                g_registeredController  = nullptr;
+static uint8_t*             g_trampolinePage        = nullptr;
+static CreatePlayerAPCFn    g_origCreatePlayerAPC   = nullptr;
+static PlayerAPCInitSpecFn  g_origPlayerAPCInitSpec = nullptr;
+static ChatSystemMessageFn  g_origChatSystemMessage = nullptr;
 
 // Pending wire command
 static bool                 g_hasPendingCommand = false;
@@ -163,7 +175,6 @@ static CompanionRuntimeSlot g_pendingSlots[kMaxCompanions] = {};
 static uint32_t             g_activeRunGen          = 0;
 static uint32_t             g_activeDungeonId       = 0;
 static unsigned             g_activeCount           = 0;
-static int                  g_spawningSlotIndex     = -1;
 static int                  g_waitingConfirmSlot    = -1;
 static void*                g_initializingActor     = nullptr;
 static int                  g_initializingSlot      = -1;
@@ -297,26 +308,12 @@ static void SafeWideCopy(wchar_t* dst, size_t dstCap, const wchar_t* src) {
     dst[i] = L'\0';
 }
 
-static const wchar_t* ExtractMsvcWstringPtr(const void* wstrAddr) {
-    if (!IsReadable(wstrAddr, 0x1C)) {
-        return nullptr;
-    }
-    const auto* base = reinterpret_cast<const char*>(wstrAddr);
-    uint32_t cap = *reinterpret_cast<const uint32_t*>(base + 0x18);
-    const wchar_t* ptr = (cap >= 8)
-        ? *reinterpret_cast<const wchar_t* const*>(base + 0x04)
-        : reinterpret_cast<const wchar_t*>(base + 0x04);
-    if (!ptr || !IsReadable(ptr, sizeof(wchar_t)) || ptr[0] == L'\0') {
-        return nullptr;
-    }
-    return ptr;
-}
-
 static const wchar_t* LookupPlayerApcPath(uint32_t apcCode) {
-    if (apcCode == 0 || !g_origLstTableLookup) {
+    if (apcCode == 0) {
         return nullptr;
     }
-    const wchar_t* path = g_origLstTableLookup(reinterpret_cast<void*>(kAddrPlayerAPCLstTable), apcCode);
+    auto lookupFn = reinterpret_cast<LstTableLookupFn>(kAddrLstTableLookup);
+    const wchar_t* path = lookupFn(reinterpret_cast<void*>(kAddrPlayerAPCLstTable), apcCode);
     if (!path || !IsReadable(path, sizeof(wchar_t)) || path[0] == L'\0') {
         return nullptr;
     }
@@ -327,7 +324,6 @@ static void ResetActiveRunState() {
     g_activeRunGen        = 0;
     g_activeDungeonId     = 0;
     g_activeCount         = 0;
-    g_spawningSlotIndex   = -1;
     g_waitingConfirmSlot  = -1;
     g_initializingActor   = nullptr;
     g_initializingSlot    = -1;
@@ -353,7 +349,7 @@ static void* GetLocalRoleActor() {
     return role;
 }
 
-static bool IsFriendlyAICharacter(void* actor, void* roleActor) {
+static bool IsFriendlyAICharacter(const void* actor, const void* roleActor) {
     if (!actor || !roleActor || actor == roleActor || !IsReadable(actor, 0x840)) {
         return false;
     }
@@ -370,35 +366,53 @@ static bool IsFriendlyAICharacter(void* actor, void* roleActor) {
     return actorTeam == roleTeam;
 }
 
-static bool IsActorAlreadyBound(const void* actor) {
-    if (!actor) {
+static bool IsBoundSlotActor(const CompanionRuntimeSlot& slot, const void* self) {
+    if (!self || slot.boundActor != self || !IsReadable(self, 0x408)) {
         return false;
     }
-    for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
-        if (g_activeSlots[i].boundActor == actor) {
-            return true;
+    if (slot.boundVtable != 0 && *reinterpret_cast<const uintptr_t*>(self) != slot.boundVtable) {
+        return false;
+    }
+    return true;
+}
+
+static void BindActorToSlot(int slotIdx, void* actor) {
+    if (slotIdx < 0 || static_cast<unsigned>(slotIdx) >= kMaxCompanions || !actor) {
+        return;
+    }
+    for (unsigned k = 0; k < kMaxCompanions; ++k) {
+        if (k != static_cast<unsigned>(slotIdx) && g_activeSlots[k].boundActor == actor) {
+            g_activeSlots[k].boundActor  = nullptr;
+            g_activeSlots[k].boundVtable = 0;
         }
     }
-    return false;
+    g_activeSlots[slotIdx].boundActor  = actor;
+    g_activeSlots[slotIdx].boundVtable = IsReadable(actor, sizeof(uintptr_t))
+        ? *reinterpret_cast<const uintptr_t*>(actor)
+        : 0;
 }
 
 static int MatchSlotByApcCode(uint32_t apcCode) {
     if (g_activeRunGen == 0 || g_activeCount == 0 || apcCode == 0) {
         return -1;
     }
+    // Pass 1: exact match against each slot's distinct carrierApcCode (424 / 5311 / 25301).
     for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
         const auto& s = g_activeSlots[i];
-        if ((s.carrierApcCode != 0 && apcCode == s.carrierApcCode) ||
-            (s.targetApcCode != 0 && apcCode == s.targetApcCode)) {
+        if (s.carrierApcCode != 0 && apcCode == s.carrierApcCode) {
+            return static_cast<int>(i);
+        }
+    }
+    // Pass 2: fallback only for legacy entries without carrierApcCode (never hijacks dungeon enemy APCs).
+    for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
+        const auto& s = g_activeSlots[i];
+        if (s.carrierApcCode == 0 && s.targetApcCode != 0 && apcCode == s.targetApcCode) {
             return static_cast<int>(i);
         }
     }
     return -1;
 }
 
-// Updates `[actor + 0x404]` (`CStringW`). NEVER touches `+0xD98` here because non-CUserCharac
-// subclasses (town NPCs, monsters, passive objects) do NOT have a `std::wstring` at `+0xD98`!
-// (`[CUserCharac + 0xD98]` is updated exclusively at `0x027658D7` where DNF.exe passes `&actor->d98` itself.)
 static void DirectAssignActorName(void* actor, const wchar_t* newName) {
     if (!actor || !newName || !newName[0] || !IsReadable(actor, 0x408)) {
         return;
@@ -407,261 +421,134 @@ static void DirectAssignActorName(void* actor, const wchar_t* newName) {
         reinterpret_cast<char*>(actor) + 0x404, newName);
 }
 
-static void SafeDeletePVFItem(void* item) {
-    if (!item || !IsReadable(item, sizeof(void*))) {
+// Pre-init CAICharacterSpec ([ownerActor + 0x6CA8]) patcher invoked at 0x027658D7 inside InitAPCFromSpec,
+// AFTER .aic parsing completes and BEFORE InitAPCFromSpec allocates any CItem (0x02765988) or CAvatarItem (0x02766157).
+// Zero manual CItem allocation or deletion — 100% of items are created and destroyed by DNF.exe natively.
+static void PatchCompanionAICharacterSpecCore(void* ownerActor, const CompanionRuntimeSlot& slot, unsigned slotIdx) {
+    if (!ownerActor || !IsReadable(ownerActor, 0x7000)) {
         return;
     }
-    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(item);
-    if (!IsReadable(reinterpret_cast<const void*>(vt), 0x10)) {
+    void* spec = *reinterpret_cast<void* const*>(reinterpret_cast<const char*>(ownerActor) + 0x6CA8);
+    if (!IsReadable(spec, 0x550)) {
         return;
     }
-    // Verified at 0x026FCF55 & 0x027660DA: CItem virtual scalar deleting destructor is at vtable + 0x0C!
-    auto scalarDel = *reinterpret_cast<void(__thiscall**)(void*, int)>(vt + 0x0C);
-    if (IsReadable(reinterpret_cast<const void*>(scalarDel), 4)) {
-        scalarDel(item, 1);
-    }
-}
-
-static void* CreateNativeAvatarPVFItem(uint32_t avatarItemId) {
-    if (avatarItemId == 0) {
-        return nullptr;
-    }
-    alignas(16) uint8_t specBuf[0x140];
-    memset(specBuf, 0, sizeof(specBuf));
-
-    using AvatarSpecCtorFn = void* (__thiscall*)(
-        void*,
-        int, int, int, int, int, int, int, int,
-        int, int, int, int, int, int, int, int,
-        int, int, int, int, int, int, int);
-
-    // Exact 23 arguments (ret 0x5C) from CUserCharac::InitAPCFromSpec (0x02766248..0x02766284)
-    void* specPtr = reinterpret_cast<AvatarSpecCtorFn>(kAddrAvatarSpecCtor)(
-        specBuf,
-        0, 0, 0, 0xFFFF, 0, 0, 0, -1,
-        0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0);
-
-    void* rawItem = reinterpret_cast<void*(__cdecl*)(uint32_t, void*, int, int)>(kAddrCreateItemFromPVF)(
-        avatarItemId, specPtr, 0, 0);
-
-    reinterpret_cast<void(__thiscall*)(void*)>(kAddrItemSpecDtor)(specBuf);
-
-    if (!rawItem || !IsReadable(rawItem, sizeof(void*))) {
-        return nullptr;
-    }
-    uintptr_t itemVt = *reinterpret_cast<const uintptr_t*>(rawItem);
-    if (!IsReadable(reinterpret_cast<const void*>(itemVt), 0x34)) {
-        return nullptr;
-    }
-    // Verified at 0x025F0679: item->IsType(1) == true for CAvatarItem
-    auto isTypeFn = *reinterpret_cast<bool(__thiscall**)(void*, int)>(itemVt + 0x2C);
-    if (!IsReadable(reinterpret_cast<const void*>(isTypeFn), 4) || !isTypeFn(rawItem, 1)) {
-        SafeDeletePVFItem(rawItem);
-        return nullptr;
-    }
-    return rawItem;
-}
-
-static void* CreateNativeEquipPVFItem(uint32_t equipItemId, int* outEquipSlot) {
-    if (outEquipSlot) {
-        *outEquipSlot = -1;
-    }
-    if (equipItemId == 0 || !IsReadable(reinterpret_cast<const void*>(kAddrDataManagerGlobal), sizeof(void*))) {
-        return nullptr;
+    if (!IsReadable(reinterpret_cast<const void*>(kAddrDataManagerGlobal), sizeof(void*))) {
+        return;
     }
     void* dataMgr = *reinterpret_cast<void* const*>(kAddrDataManagerGlobal);
     if (!IsReadable(dataMgr, 0x20)) {
-        return nullptr;
-    }
-    void* itemScript = reinterpret_cast<void*(__thiscall*)(void*, uint32_t, int)>(kAddrGetItemScript)(
-        dataMgr, equipItemId, 1);
-    if (!IsReadable(itemScript, 0x468)) {
-        return nullptr;
-    }
-    int equipSlot = *reinterpret_cast<const int*>(reinterpret_cast<const char*>(itemScript) + 0x460);
-    if (equipSlot < 0 || equipSlot >= kEquipSlotAutoFromSpec) {
-        return nullptr;
-    }
-
-    int rngSeed = reinterpret_cast<int(__cdecl*)(int)>(kAddrGetItemRngSeed)(0);
-    alignas(16) uint8_t specBuf[0x140];
-    memset(specBuf, 0, sizeof(specBuf));
-
-    // Exact native sequence from CUserCharac::InitAPCFromSpec (0x02765D4F..0x02765DA1)
-    void* specPtr = reinterpret_cast<void*(__thiscall*)(void*, int)>(kAddrItemSpecCtor)(specBuf, rngSeed);
-    void* rawItem = reinterpret_cast<void*(__cdecl*)(uint32_t, void*, int, int)>(kAddrCreateItemFromPVF)(
-        equipItemId, specPtr, 1, 0);
-    reinterpret_cast<void(__thiscall*)(void*)>(kAddrItemSpecDtor)(specBuf);
-
-    if (!rawItem || !IsReadable(rawItem, sizeof(void*))) {
-        return nullptr;
-    }
-    uintptr_t itemVt = *reinterpret_cast<const uintptr_t*>(rawItem);
-    if (!IsReadable(reinterpret_cast<const void*>(itemVt), 0x34)) {
-        return nullptr;
-    }
-    auto isTypeFn = *reinterpret_cast<bool(__thiscall**)(void*, int)>(itemVt + 0x2C);
-    if (!IsReadable(reinterpret_cast<const void*>(isTypeFn), 4) || !isTypeFn(rawItem, 2)) {
-        SafeDeletePVFItem(rawItem);
-        return nullptr;
-    }
-    if (outEquipSlot) {
-        *outEquipSlot = equipSlot;
-    }
-    return rawItem;
-}
-
-static void EquipCompanionRealPlayerGearCore(void* actor, CompanionRuntimeSlot& slot, unsigned slotIdx) {
-    if (!actor || !IsReadable(actor, 0x7000)) {
         return;
     }
-    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(actor);
-    if (!IsReadable(reinterpret_cast<const void*>(vt), 0x7C8)) {
-        return;
-    }
+    auto getItemScript = reinterpret_cast<void*(__thiscall*)(void*, uint32_t, int)>(kAddrGetItemScript);
 
-    unsigned equippedAvatars = 0;
-    if (slot.avatarCount > 0) {
-        void* avatarInv = *reinterpret_cast<void* const*>(reinterpret_cast<const char*>(actor) + 0x64BC);
-        if (IsReadable(avatarInv, 0xC0)) {
-            // Clear via CAvatarInventory::Clear (0x025F3F10) so BOTH [avatarInv+0x58] AND [actor+0x3408]
-            // stay 100% synchronized with zero dangling pointers on subsequent town/Arena teardown!
-            reinterpret_cast<void(__thiscall*)(void*)>(kAddrAvatarInvClear)(avatarInv);
-
-            uintptr_t vecBegin = *reinterpret_cast<const uintptr_t*>(reinterpret_cast<const char*>(avatarInv) + 0x58);
-            uintptr_t vecEnd   = *reinterpret_cast<const uintptr_t*>(reinterpret_cast<const char*>(avatarInv) + 0x5C);
-            uint32_t  slotCap  = (vecEnd > vecBegin) ? static_cast<uint32_t>((vecEnd - vecBegin) / sizeof(void*)) : 0;
-
-            unsigned limit = slot.avatarCount <= kMaxAvatarSlots ? slot.avatarCount : kMaxAvatarSlots;
-            for (unsigned i = 0; i < limit; ++i) {
-                uint32_t avId = slot.avatarItemIds[i];
-                if (avId == 0) {
-                    continue;
-                }
-                uint32_t invSlot = 3u + equippedAvatars;
-                if (invSlot >= slotCap) {
-                    break;
-                }
-                void* avObj = CreateNativeAvatarPVFItem(avId);
-                if (!avObj) {
-                    continue;
-                }
-                bool ok = reinterpret_cast<bool(__thiscall*)(void*, uint32_t, void*, int, int)>(kAddrAvatarInvEquipSlot)(
-                    avatarInv, invSlot, avObj, 1, 1);
-                if (ok) {
-                    ++equippedAvatars;
-                } else {
-                    SafeDeletePVFItem(avObj);
-                }
-            }
-        }
-    }
-
-    bool equippedWeapon = false;
+    bool patchedWeapon = false;
     if (slot.weaponItemId != 0) {
-        int equipSlot = -1;
-        void* wpObj = CreateNativeEquipPVFItem(slot.weaponItemId, &equipSlot);
-        if (wpObj && equipSlot == kEquipSlotWeapon) {
-            auto equipFn    = *reinterpret_cast<void*(__thiscall**)(void*, void*, int, int, int)>(vt + 0x7B4);
-            auto getEquipFn = *reinterpret_cast<void*(__thiscall**)(void*, int)>(vt + 0x7C4);
-            if (IsReadable(reinterpret_cast<const void*>(equipFn), 4)) {
-                // Exact native sequence from 0x027660C8..0x027660DF: equipFn(actor, wpObj, -1, 0, equipSlot)
-                // followed by vtable[+0x0C] scalar deleting destructor on any displaced default .aic weapon!
-                void* displaced = equipFn(actor, wpObj, -1, 0, equipSlot);
-                if (displaced && displaced != wpObj) {
-                    SafeDeletePVFItem(displaced);
-                }
-                if (IsReadable(reinterpret_cast<const void*>(getEquipFn), 4)) {
-                    equippedWeapon = (getEquipFn(actor, kEquipSlotWeapon) == wpObj);
-                } else {
-                    equippedWeapon = true;
-                }
-            } else {
-                SafeDeletePVFItem(wpObj);
-            }
-        } else if (wpObj) {
-            SafeDeletePVFItem(wpObj);
-        }
-    }
+        void* wpScript = getItemScript(dataMgr, slot.weaponItemId, 1);
+        if (IsReadable(wpScript, 0x468) &&
+            *reinterpret_cast<const int*>(reinterpret_cast<const char*>(wpScript) + 0x460) == kEquipSlotWeapon) {
+            auto* specBytes = reinterpret_cast<char*>(spec);
+            uintptr_t eqFirst = *reinterpret_cast<const uintptr_t*>(specBytes + 0x4B8);
+            uintptr_t eqLast  = *reinterpret_cast<const uintptr_t*>(specBytes + 0x4BC);
+            uintptr_t eqEnd   = *reinterpret_cast<const uintptr_t*>(specBytes + 0x4C0);
 
-    slot.lastEquippedActor = actor;
-    DebugLog("Equipped real player gear v2.5 on companion[%u] actor=%p uid=%u job=%u grow=%u lv=%u avatars=%u/%u weapon=%u(ok=%d)",
-             slotIdx, actor, (unsigned)slot.botCharId, (unsigned)slot.botJob, (unsigned)slot.botGrowType,
-             (unsigned)slot.botLevel, equippedAvatars, (unsigned)slot.avatarCount,
-             slot.weaponItemId, equippedWeapon ? 1 : 0);
-}
-
-static void EquipCompanionRealPlayerGearSafe(void* actor, CompanionRuntimeSlot& slot, unsigned slotIdx) {
-    __try {
-        EquipCompanionRealPlayerGearCore(actor, slot, slotIdx);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        slot.lastEquippedActor = actor;
-        DebugLog("SEH caught 0x%08lX in EquipCompanionRealPlayerGearSafe slot=%u actor=%p",
-                 GetExceptionCode(), slotIdx, actor);
-    }
-}
-
-// 1. Intercepts `CLstTable::Lookup` (0x039047B0) on REAL `aicharacter/aicharacter.lst` (0x06746314)
-static const wchar_t* __fastcall HookedLstTableLookup(void* table, void*, uint32_t id) {
-    uint32_t effectiveId = id;
-    if (reinterpret_cast<uintptr_t>(table) == kAddrPlayerAPCLstTable &&
-        g_activeRunGen != 0 && g_activeCount > 0) {
-        for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
-            const auto& s = g_activeSlots[i];
-            if (s.carrierApcCode != 0 && id == s.carrierApcCode && s.targetApcCode != 0) {
-                effectiveId = s.targetApcCode;
-                break;
-            }
-        }
-    }
-    return g_origLstTableLookup(table, effectiveId);
-}
-
-// 2. Intercepts `ProcessPendingAPCSummons` (0x02658880):
-//    Rewrites pending `[summon apc]` queue nodes in `0x056CB738` (`[node+0x0C]=apcCode, [node+0x10]=level`)
-//    BEFORE `0x0265891A` (duplicate check), `0x0265893E` (`CreatePlayerAPC`), `0x0265897E` (`SetAPCLevel`),
-//    and `0x026589B6` (cross-room surviving APC registration)!
-static void __cdecl HookedProcessPendingAPCSummons() {
-    if (g_activeRunGen != 0 && g_activeCount > 0 &&
-        IsReadable(reinterpret_cast<const void*>(kAddrPendingAPCListHead), 8)) {
-        uintptr_t head     = *reinterpret_cast<const uintptr_t*>(kAddrPendingAPCListHead);
-        uint32_t  listSize = *reinterpret_cast<const uint32_t*>(kAddrPendingAPCListSize);
-        if (listSize > 0 && head != 0 && IsReadable(reinterpret_cast<const void*>(head), 0x10)) {
-            uintptr_t cur = *reinterpret_cast<const uintptr_t*>(head);
-            for (unsigned step = 0; step < 16 && cur != 0 && cur != head; ++step) {
-                if (!IsReadable(reinterpret_cast<const void*>(cur), 0x18)) {
-                    break;
+            if (eqFirst != 0 && eqLast >= eqFirst && (eqLast - eqFirst) <= 64 * 12 &&
+                IsReadable(reinterpret_cast<const void*>(eqFirst), eqLast - eqFirst)) {
+                uint32_t oldWeaponId = 0;
+                for (uintptr_t cur = eqFirst; cur + 12 <= eqLast; cur += 12) {
+                    uint32_t curItemId = *reinterpret_cast<const uint32_t*>(cur);
+                    if (curItemId == 0) {
+                        continue;
+                    }
+                    void* curScript = getItemScript(dataMgr, curItemId, 1);
+                    if (IsReadable(curScript, 0x468) &&
+                        *reinterpret_cast<const int*>(reinterpret_cast<const char*>(curScript) + 0x460) == kEquipSlotWeapon) {
+                        oldWeaponId = curItemId;
+                        *reinterpret_cast<uint32_t*>(cur) = slot.weaponItemId;
+                        patchedWeapon = true;
+                        break;
+                    }
                 }
-                uint32_t nodeCode = *reinterpret_cast<const uint32_t*>(cur + 0x0C);
-                int matched = MatchSlotByApcCode(nodeCode);
-                if (matched < 0 && g_waitingConfirmSlot >= 0 && (unsigned)g_waitingConfirmSlot < g_activeCount &&
-                    !g_activeSlots[g_waitingConfirmSlot].boundActor) {
-                    matched = g_waitingConfirmSlot;
-                }
-                if (matched >= 0) {
-                    const auto& slot = g_activeSlots[matched];
-                    if (slot.targetApcCode != 0 && LookupPlayerApcPath(slot.targetApcCode) != nullptr) {
-                        if (nodeCode != slot.targetApcCode) {
-                            *reinterpret_cast<uint32_t*>(cur + 0x0C) = slot.targetApcCode;
-                            if (slot.botLevel > 0) {
-                                *reinterpret_cast<int32_t*>(cur + 0x10) = static_cast<int32_t>(slot.botLevel);
+                // Preserve any .aic weapon reinforcement entry in [spec + 0x4CC .. 0x4D0)
+                if (patchedWeapon && oldWeaponId != 0) {
+                    uintptr_t upFirst = *reinterpret_cast<const uintptr_t*>(specBytes + 0x4CC);
+                    uintptr_t upLast  = *reinterpret_cast<const uintptr_t*>(specBytes + 0x4D0);
+                    if (upFirst != 0 && upLast > upFirst && (upLast - upFirst) <= 64 * 8 &&
+                        IsReadable(reinterpret_cast<const void*>(upFirst), upLast - upFirst)) {
+                        for (uintptr_t u = upFirst; u + 8 <= upLast; u += 8) {
+                            if (*reinterpret_cast<const uint32_t*>(u) == oldWeaponId) {
+                                *reinterpret_cast<uint32_t*>(u) = slot.weaponItemId;
                             }
-                            DebugLog("Rewrote pending APC summon node slot=%d carrier=%u -> targetApc=%u lv=%u",
-                                     matched, nodeCode, slot.targetApcCode, (unsigned)slot.botLevel);
                         }
                     }
                 }
-                cur = *reinterpret_cast<const uintptr_t*>(cur);
+                // Fallback if .aic had zero weapon entries but spare vector capacity
+                if (!patchedWeapon && eqEnd >= eqLast && (eqEnd - eqLast) >= 12 &&
+                    IsReadable(reinterpret_cast<const void*>(eqLast), 12)) {
+                    *reinterpret_cast<uint32_t*>(eqLast + 0) = slot.weaponItemId;
+                    *reinterpret_cast<uint32_t*>(eqLast + 4) = 0;
+                    *reinterpret_cast<uint32_t*>(eqLast + 8) = 0;
+                    *reinterpret_cast<uintptr_t*>(specBytes + 0x4BC) = eqLast + 12;
+                    patchedWeapon = true;
+                }
             }
         }
     }
-    g_origProcessPendingAPCs();
+
+    unsigned patchedAvatars = 0;
+    if (slot.avatarCount > 0) {
+        AvatarSpecPair pairs[kMaxAvatarSlots] = {};
+        unsigned limit = slot.avatarCount <= kMaxAvatarSlots ? slot.avatarCount : kMaxAvatarSlots;
+        for (unsigned i = 0; i < limit; ++i) {
+            uint32_t avId = slot.avatarItemIds[i];
+            if (avId == 0) {
+                continue;
+            }
+            void* avScript = getItemScript(dataMgr, avId, 1);
+            if (!IsReadable(avScript, 0x20)) {
+                continue;
+            }
+            pairs[patchedAvatars].itemId = avId;
+            pairs[patchedAvatars].option = 0;
+            ++patchedAvatars;
+        }
+        if (patchedAvatars > 0) {
+            auto* specBytes = reinterpret_cast<char*>(spec);
+            MsvcVectorView srcVec{};
+            srcVec.first = &pairs[0];
+            srcVec.last  = &pairs[patchedAvatars];
+            srcVec.end   = &pairs[patchedAvatars];
+
+            reinterpret_cast<void*(__thiscall*)(void*, const void*)>(kAddrAvatarSpecVecAssign)(
+                specBytes + 0x518, &srcVec);
+
+            // Reset secondary avatar vector (spec + 0x52C, slots 0x41 + i) without freeing buffer so
+            // default .aic secondary clone pieces never override the real player's avatar appearance.
+            uintptr_t secFirst = *reinterpret_cast<const uintptr_t*>(specBytes + 0x530);
+            uintptr_t secLast  = *reinterpret_cast<const uintptr_t*>(specBytes + 0x534);
+            if (secFirst != 0 && secLast > secFirst) {
+                *reinterpret_cast<uintptr_t*>(specBytes + 0x534) = secFirst;
+            }
+        }
+    }
+
+    DebugLog("Patched pre-init CAICharacterSpec v2.6 slot[%u] actor=%p uid=%u lv=%u avatars=%u/%u weapon=%u(ok=%d)",
+             slotIdx, ownerActor, (unsigned)slot.botCharId, (unsigned)slot.botLevel,
+             patchedAvatars, (unsigned)slot.avatarCount, slot.weaponItemId, patchedWeapon ? 1 : 0);
 }
 
-// 3. Intercepts `CreatePlayerAPC` (0x030C5F30):
-//    Instantiates the exact `CUserCharac` C++ class for `Job = (targetApcCode - 1) / 5000` (all 13 playable jobs:
-//    0..8, 11=女鬼剑, 12=守护者, 13=魔枪士, 14=女圣职者) both in Room 1 and on Room 2/3/Boss transitions (0x02658629)!
+static void PatchCompanionAICharacterSpecSafe(void* ownerActor, const CompanionRuntimeSlot& slot, unsigned slotIdx) {
+    __try {
+        PatchCompanionAICharacterSpecCore(ownerActor, slot, slotIdx);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        DebugLog("SEH caught 0x%08lX in PatchCompanionAICharacterSpecSafe slot=%u actor=%p",
+                 GetExceptionCode(), slotIdx, ownerActor);
+    }
+}
+
+// 1. Intercepts `CreatePlayerAPC` (0x030C5F30):
+//    Maps the distinct carrier APC code (424 / 5311 / 25301) -> targetApcCode (all 13 playable base jobs:
+//    0..8, 11=女鬼剑, 12=守护者, 13=魔枪士, 14=女圣职者) both in Room 1 and on Room 2/3/Boss transitions (0x02658629),
+//    while leaving the pending std::map at 0x056CB738 100% untouched!
 static void* __cdecl HookedCreatePlayerAPC(uint32_t apcCode) {
     int matched = MatchSlotByApcCode(apcCode);
     uint32_t effectiveCode = apcCode;
@@ -669,7 +556,7 @@ static void* __cdecl HookedCreatePlayerAPC(uint32_t apcCode) {
         uint32_t targetCode = g_activeSlots[matched].targetApcCode;
         if (targetCode != 0 && LookupPlayerApcPath(targetCode) != nullptr) {
             if (effectiveCode != targetCode) {
-                DebugLog("Redirected CreatePlayerAPC slot=%d from=%u -> targetApc=%u",
+                DebugLog("Redirected CreatePlayerAPC slot=%d carrier=%u -> targetApc=%u",
                          matched, effectiveCode, targetCode);
             }
             effectiveCode = targetCode;
@@ -679,8 +566,8 @@ static void* __cdecl HookedCreatePlayerAPC(uint32_t apcCode) {
     void* actor = g_origCreatePlayerAPC(effectiveCode);
 
     if (matched >= 0 && actor && IsReadable(actor, 0x7000)) {
+        BindActorToSlot(matched, actor);
         auto& slot = g_activeSlots[matched];
-        slot.boundActor = actor;
         if (slot.botLevel > 0) {
             reinterpret_cast<void(__thiscall*)(void*, int)>(kAddrSetPlayerAPCLevel)(
                 actor, static_cast<int>(slot.botLevel));
@@ -689,8 +576,9 @@ static void* __cdecl HookedCreatePlayerAPC(uint32_t apcCode) {
     return actor;
 }
 
-// 4. Intercepts `call 0x0045FDA0` at `0x027658D7` inside `CUserCharac::InitAPCFromSpec` right when
-//    `[actor + 0xD98]` (the live overhead floating nameplate `std::wstring`) is written, BEFORE UI HUD registration!
+// 2. Intercepts `call 0x0045FDA0` at `0x027658D7` inside `CUserCharac::InitAPCFromSpec` right when
+//    `[actor + 0xD98]` (overhead floating nameplate `std::wstring`) is written — AFTER `.aic` is parsed
+//    into `[actor + 0x6CA8]` and BEFORE HUD registration or any CItem/CAvatarItem allocation!
 static void* __fastcall HookedAssignPlayerAPCDisplayName(
     void* dstWstr, void*, const wchar_t* srcPtr, uint32_t srcLen) {
     void* ownerActor = reinterpret_cast<char*>(dstWstr) - 0xD98;
@@ -700,7 +588,7 @@ static void* __fastcall HookedAssignPlayerAPCDisplayName(
         matched = g_initializingSlot;
     } else if (g_activeRunGen != 0 && g_activeCount > 0) {
         for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
-            if (g_activeSlots[i].boundActor == ownerActor) {
+            if (IsBoundSlotActor(g_activeSlots[i], ownerActor)) {
                 matched = static_cast<int>(i);
                 break;
             }
@@ -713,14 +601,12 @@ static void* __fastcall HookedAssignPlayerAPCDisplayName(
             !SafeWideEquals(srcPtr, slot.botName)) {
             SafeWideCopy(slot.origApcName, 64, srcPtr);
         }
+        PatchCompanionAICharacterSpecSafe(ownerActor, slot, static_cast<unsigned>(matched));
         if (slot.botName[0]) {
             uint32_t botLen = static_cast<uint32_t>(wcslen(slot.botName));
             void* res = reinterpret_cast<void*(__thiscall*)(void*, const wchar_t*, uint32_t)>(kAddrWStringAssign)(
                 dstWstr, slot.botName, botLen);
-            if (IsReadable(ownerActor, 0x408)) {
-                reinterpret_cast<void(__thiscall*)(void*, const wchar_t*)>(kAddrCStringAssignW)(
-                    reinterpret_cast<char*>(ownerActor) + 0x404, slot.botName);
-            }
+            DirectAssignActorName(ownerActor, slot.botName);
             return res;
         }
     }
@@ -728,22 +614,17 @@ static void* __fastcall HookedAssignPlayerAPCDisplayName(
         dstWstr, srcPtr, srcLen);
 }
 
-// 5. Intercepts `CUserCharac::InitAPCFromSpec` (0x02765020):
-//    Replaces default `.aic` name, avatars, and weapon with the grouped player's exact Name, Avatars, and Weapon
-//    on Frame 0 (both on initial Room 1 spawn and on every Room 2/3/Boss transition)!
+// 3. Intercepts `CUserCharac::InitAPCFromSpec` (0x02765020):
+//    Overrides carrier puppet level (0x0265897E) with exact botLevel BEFORE .aic stats/items are built,
+//    and marks Room-1 sequential spawn confirmation cleanly on completion.
 static bool __fastcall HookedPlayerAPCInitFromSpec(void* self, void*) {
     int matched = -1;
     if (g_activeRunGen != 0 && g_activeCount > 0 && self) {
         for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
-            if (g_activeSlots[i].boundActor == self) {
+            if (IsBoundSlotActor(g_activeSlots[i], self)) {
                 matched = static_cast<int>(i);
                 break;
             }
-        }
-        if (matched < 0 && g_waitingConfirmSlot >= 0 && (unsigned)g_waitingConfirmSlot < g_activeCount &&
-            !g_activeSlots[g_waitingConfirmSlot].boundActor) {
-            matched = g_waitingConfirmSlot;
-            g_activeSlots[matched].boundActor = self;
         }
     }
 
@@ -764,12 +645,12 @@ static bool __fastcall HookedPlayerAPCInitFromSpec(void* self, void*) {
     g_initializingSlot  = prevInitSlot;
 
     if (matched >= 0 && ok && self && IsReadable(self, 0x7000)) {
+        BindActorToSlot(matched, self);
         auto& slot = g_activeSlots[matched];
-        slot.boundActor = self;
+        slot.hasSpawnedOnce = true;
         if (slot.botName[0]) {
             DirectAssignActorName(self, slot.botName);
         }
-        EquipCompanionRealPlayerGearSafe(self, slot, static_cast<unsigned>(matched));
     }
     return ok;
 }
@@ -782,22 +663,16 @@ static void __fastcall HookedCharacSetName(void* self, void*, const wchar_t* inc
     if (g_activeRunGen != 0 && g_activeCount > 0 && incomingName && IsReadable(incomingName, sizeof(wchar_t))) {
         void* roleActor = GetLocalRoleActor();
         if (self != roleActor) {
-            int matched = -1;
             for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
-                if (g_activeSlots[i].boundActor == self ||
-                    (g_activeSlots[i].origApcName[0] && SafeWideEquals(incomingName, g_activeSlots[i].origApcName))) {
-                    matched = static_cast<int>(i);
+                auto& slot = g_activeSlots[i];
+                if (IsBoundSlotActor(slot, self)) {
+                    if (!slot.origApcName[0] && !SafeWideEquals(incomingName, slot.botName)) {
+                        SafeWideCopy(slot.origApcName, 64, incomingName);
+                    }
+                    if (slot.botName[0]) {
+                        finalName = slot.botName;
+                    }
                     break;
-                }
-            }
-            if (matched >= 0) {
-                auto& slot = g_activeSlots[matched];
-                if (!slot.origApcName[0] && !SafeWideEquals(incomingName, slot.botName)) {
-                    SafeWideCopy(slot.origApcName, 64, incomingName);
-                }
-                slot.boundActor = self;
-                if (slot.botName[0]) {
-                    finalName = slot.botName;
                 }
             }
         }
@@ -816,30 +691,10 @@ static const wchar_t* __fastcall HookedCharacGetName(void* self, void*) {
     }
     for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
         const auto& slot = g_activeSlots[i];
-        if (slot.boundActor == self && slot.botName[0]) {
-            return slot.botName;
-        }
-    }
-    if (cur && IsReadable(cur, sizeof(wchar_t))) {
-        void* roleActor = GetLocalRoleActor();
-        if (roleActor && IsFriendlyAICharacter(self, roleActor)) {
-            for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
-                auto& slot = g_activeSlots[i];
-                if (slot.botName[0] && slot.origApcName[0] && SafeWideEquals(cur, slot.origApcName)) {
-                    slot.boundActor = self;
-                    return slot.botName;
-                }
-            }
-            if (g_waitingConfirmSlot >= 0 && (unsigned)g_waitingConfirmSlot < g_activeCount &&
-                !IsActorAlreadyBound(self)) {
-                auto& slot = g_activeSlots[g_waitingConfirmSlot];
-                if (!slot.boundActor && slot.botName[0]) {
-                    if (!slot.origApcName[0] && !SafeWideEquals(cur, slot.botName)) {
-                        SafeWideCopy(slot.origApcName, 64, cur);
-                    }
-                    slot.boundActor = self;
-                    return slot.botName;
-                }
+        if (IsBoundSlotActor(slot, self) && slot.botName[0]) {
+            void* roleActor = GetLocalRoleActor();
+            if (roleActor && IsFriendlyAICharacter(self, roleActor)) {
+                return slot.botName;
             }
         }
     }
@@ -1094,7 +949,7 @@ static void EnsureHandlerRegisteredOnUIThread() {
         reinterpret_cast<void(__thiscall*)(void*, unsigned, void*, unsigned)>(kAddrRegisterS2CHandler)(
             ctrl, kOpcodeBotPartyAI, reinterpret_cast<void*>(&BotPartyReceive), 0);
         g_registeredController = ctrl;
-        DebugLog("Registered S2C 0x7F31 v2.5 handler on controller=%p", ctrl);
+        DebugLog("Registered S2C 0x7F31 v2.6 handler on controller=%p", ctrl);
     }
 }
 
@@ -1134,7 +989,9 @@ static void BotPartyTickCore() {
         return;
     }
 
-    // 1. Sequential Confirmed Room-1 Summoning:
+    // Sequential Confirmed Room-1 Summoning:
+    // NEVER dereferences slot.boundActor here; relies strictly on slot.hasSpawnedOnce set synchronously
+    // inside HookedPlayerAPCInitFromSpec so freed/recycled CUserCharac heap blocks are never touched!
     bool allHandled = true;
     if (now - g_runStartedAt >= 450) {
         for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
@@ -1142,21 +999,14 @@ static void BotPartyTickCore() {
             if (slot.spawnConfirmed) {
                 continue;
             }
-            if (slot.boundActor && IsFriendlyAICharacter(slot.boundActor, roleActor) &&
-                IsReadable(slot.boundActor, 0x3500)) {
-                if (slot.botName[0]) {
-                    DirectAssignActorName(slot.boundActor, slot.botName);
-                }
-                if (slot.lastEquippedActor != slot.boundActor) {
-                    EquipCompanionRealPlayerGearSafe(slot.boundActor, slot, i);
-                }
+            if (slot.hasSpawnedOnce) {
                 slot.spawnConfirmed = true;
                 if (g_waitingConfirmSlot == static_cast<int>(i)) {
                     g_waitingConfirmSlot = -1;
                 }
                 g_lastConfirmedStepAt = now;
-                DebugLog("Confirmed companion[%u] spawned & equipped actor=%p attempts=%u",
-                         i, slot.boundActor, slot.spawnAttempts);
+                DebugLog("Confirmed companion[%u] spawned & initialized natively (attempts=%u)",
+                         i, slot.spawnAttempts);
                 allHandled = false;
                 break;
             }
@@ -1181,16 +1031,13 @@ static void BotPartyTickCore() {
                 uintptr_t roleVt = *reinterpret_cast<const uintptr_t*>(roleActor);
                 auto applyConsumable = *reinterpret_cast<void(__thiscall**)(void*, uint32_t)>(roleVt + 0x860);
                 if (IsReadable(reinterpret_cast<const void*>(applyConsumable), 4) && slot.puppetItemId != 0) {
-                    g_spawningSlotIndex = static_cast<int>(i);
                     __try {
                         applyConsumable(roleActor, slot.puppetItemId);
                     } __except (EXCEPTION_EXECUTE_HANDLER) {
                         DebugLog("SEH caught 0x%08lX inside applyConsumable slot=%u", GetExceptionCode(), i);
                     }
-                    g_spawningSlotIndex = -1;
-                    DebugLog("Summon attempt #%u companion[%u] carrierItem=%u carrierApc=%u targetApc=%u bound=%p",
-                             slot.spawnAttempts, i, slot.puppetItemId, slot.carrierApcCode,
-                             slot.targetApcCode, slot.boundActor);
+                    DebugLog("Summon attempt #%u companion[%u] carrierItem=%u carrierApc=%u targetApc=%u",
+                             slot.spawnAttempts, i, slot.puppetItemId, slot.carrierApcCode, slot.targetApcCode);
                 }
             }
             break;
@@ -1211,25 +1058,6 @@ static void BotPartyTickCore() {
         wcscat_s(notice, L" 已随同进入地下城作战！");
         PostDungeonSystemNotice(notice);
     }
-
-    // 2. Continuous Nameplate & Room-Transition Guard:
-    for (unsigned i = 0; i < g_activeCount && i < kMaxCompanions; ++i) {
-        auto& slot = g_activeSlots[i];
-        if (!slot.boundActor || !IsFriendlyAICharacter(slot.boundActor, roleActor) ||
-            !IsReadable(slot.boundActor, 0x3500)) {
-            continue;
-        }
-        if (slot.botName[0]) {
-            const wchar_t* cur404 = *reinterpret_cast<const wchar_t* const*>(
-                reinterpret_cast<const char*>(slot.boundActor) + 0x404);
-            if (!cur404 || !SafeWideEquals(cur404, slot.botName)) {
-                DirectAssignActorName(slot.boundActor, slot.botName);
-            }
-        }
-        if (slot.lastEquippedActor != slot.boundActor) {
-            EquipCompanionRealPlayerGearSafe(slot.boundActor, slot, i);
-        }
-    }
 }
 
 static void BotPartySafeTick() {
@@ -1243,7 +1071,6 @@ static void BotPartySafeTick() {
     __try {
         BotPartyTickCore();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        g_spawningSlotIndex = -1;
         g_initializingActor = nullptr;
         g_initializingSlot  = -1;
         DebugLog("SEH caught exception 0x%08lX inside BotPartyTickCore", GetExceptionCode());
@@ -1406,12 +1233,6 @@ static bool VerifyV221ClientAnchors() {
         memcmp(reinterpret_cast<const void*>(kAddrLstTableLookup), kExpectedLstLookup, 6) != 0) {
         return false;
     }
-    // ProcessPendingAPCSummons (0x02658880): 55 8B EC 83 EC 28
-    static const uint8_t kExpectedPendingAPCs[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x28};
-    if (!IsReadable(reinterpret_cast<const void*>(kAddrProcessPendingAPCs), 6) ||
-        memcmp(reinterpret_cast<const void*>(kAddrProcessPendingAPCs), kExpectedPendingAPCs, 6) != 0) {
-        return false;
-    }
     // CreatePlayerAPC (0x030C5F30): 55 8B EC 6A FF
     static const uint8_t kExpectedCreateAPC[5] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};
     if (!IsReadable(reinterpret_cast<const void*>(kAddrCreatePlayerAPC), 5) ||
@@ -1430,6 +1251,12 @@ static bool VerifyV221ClientAnchors() {
         memcmp(reinterpret_cast<const void*>(kAddrPlayerAPCNameCallSite), kExpectedD98NameCall, 5) != 0) {
         return false;
     }
+    // std::vector<AvatarSpecPair>::operator= (0x02922DC0): 55 8B EC 56 57
+    static const uint8_t kExpectedAvatarVecAssign[5] = {0x55, 0x8B, 0xEC, 0x56, 0x57};
+    if (!IsReadable(reinterpret_cast<const void*>(kAddrAvatarSpecVecAssign), 5) ||
+        memcmp(reinterpret_cast<const void*>(kAddrAvatarSpecVecAssign), kExpectedAvatarVecAssign, 5) != 0) {
+        return false;
+    }
     // ChatWindow::AddSystemMessage (0x02A00580): 55 8B EC 83 EC 48
     static const uint8_t kExpectedChatSys[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x48};
     if (!IsReadable(reinterpret_cast<const void*>(kAddrChatSystemMessage), 6) ||
@@ -1444,18 +1271,6 @@ static bool VerifyV221ClientAnchors() {
         *reinterpret_cast<const uint8_t*>(kAddrUDPSetSlotStatus) != 0xE9 ||
         !IsReadable(reinterpret_cast<const void*>(kAddrNotifyPeerConnectedUI), 5) ||
         *reinterpret_cast<const uint8_t*>(kAddrNotifyPeerConnectedUI) != 0xE9) {
-        return false;
-    }
-    // CAvatarInventory::Clear (0x025F3F10): 55 8B EC 83 EC 14
-    static const uint8_t kExpectedAvClear[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14};
-    if (!IsReadable(reinterpret_cast<const void*>(kAddrAvatarInvClear), 6) ||
-        memcmp(reinterpret_cast<const void*>(kAddrAvatarInvClear), kExpectedAvClear, 6) != 0) {
-        return false;
-    }
-    // CAvatarInventory::EquipAvatar (0x025F04E0): 55 8B EC 6A FF
-    static const uint8_t kExpectedAvEquip[5] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF};
-    if (!IsReadable(reinterpret_cast<const void*>(kAddrAvatarInvEquipSlot), 5) ||
-        memcmp(reinterpret_cast<const void*>(kAddrAvatarInvEquipSlot), kExpectedAvEquip, 5) != 0) {
         return false;
     }
     return true;
@@ -1496,29 +1311,9 @@ extern "C" __declspec(dllexport) BOOL __cdecl ClientPatchPluginInit() {
         return TRUE;
     }
 
-    g_origLstTableLookup = reinterpret_cast<LstTableLookupFn>(
-        BuildPrologueTrampoline(
-            g_trampolinePage + 0,
-            kAddrLstTableLookup,
-            6,
-            reinterpret_cast<uintptr_t>(&HookedLstTableLookup)));
-    if (!g_origLstTableLookup) {
-        DebugLog("Failed to hook CLstTable::Lookup at 0x039047B0");
-    }
-
-    g_origProcessPendingAPCs = reinterpret_cast<ProcessPendingAPCsFn>(
-        BuildPrologueTrampoline(
-            g_trampolinePage + 32,
-            kAddrProcessPendingAPCs,
-            6,
-            reinterpret_cast<uintptr_t>(&HookedProcessPendingAPCSummons)));
-    if (!g_origProcessPendingAPCs) {
-        DebugLog("Failed to hook ProcessPendingAPCSummons at 0x02658880");
-    }
-
     g_origCreatePlayerAPC = reinterpret_cast<CreatePlayerAPCFn>(
         BuildPrologueTrampoline(
-            g_trampolinePage + 64,
+            g_trampolinePage + 0,
             kAddrCreatePlayerAPC,
             5,
             reinterpret_cast<uintptr_t>(&HookedCreatePlayerAPC)));
@@ -1528,7 +1323,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl ClientPatchPluginInit() {
 
     g_origPlayerAPCInitSpec = reinterpret_cast<PlayerAPCInitSpecFn>(
         BuildPrologueTrampoline(
-            g_trampolinePage + 96,
+            g_trampolinePage + 32,
             kAddrPlayerAPCInitFromSpec,
             5,
             reinterpret_cast<uintptr_t>(&HookedPlayerAPCInitFromSpec)));
@@ -1538,7 +1333,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl ClientPatchPluginInit() {
 
     g_origChatSystemMessage = reinterpret_cast<ChatSystemMessageFn>(
         BuildPrologueTrampoline(
-            g_trampolinePage + 128,
+            g_trampolinePage + 64,
             kAddrChatSystemMessage,
             6,
             reinterpret_cast<uintptr_t>(&HookedChatSystemMessage)));
@@ -1558,9 +1353,8 @@ extern "C" __declspec(dllexport) BOOL __cdecl ClientPatchPluginInit() {
         DebugLog("Failed to patch CCharac::GetName at 0x027F5ED0");
     }
 
-    DebugLog("BotPartyAI v2.5 initialized cleanly (prevFeatureGate=0x%08X pendingTramp=%p createApcTramp=%p apcInitTramp=%p chatTramp=%p)",
+    DebugLog("BotPartyAI v2.6 initialized cleanly (prevFeatureGate=0x%08X createApcTramp=%p apcInitTramp=%p chatTramp=%p)",
              (unsigned)g_prevFeatureGate,
-             reinterpret_cast<void*>(g_origProcessPendingAPCs),
              reinterpret_cast<void*>(g_origCreatePlayerAPC),
              reinterpret_cast<void*>(g_origPlayerAPCInitSpec),
              reinterpret_cast<void*>(g_origChatSystemMessage));
