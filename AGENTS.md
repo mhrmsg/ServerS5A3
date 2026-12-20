@@ -1,3 +1,16 @@
+## AI 编程助手首选入口（必读）
+
+> **接手 Bug 排查、协议修改、AI 假人生态或客户端插件开发前，请优先完整阅读：**  
+> **[`Docs/AI_AGENT_BUGFIX_GUIDE.md`](Docs/AI_AGENT_BUGFIX_GUIDE.md) —— 《AI Agent 架构理解与 Bug 修复手册》**
+>
+> 该手册汇总了：
+> 1. **`ServerS5A3` + `PurpleMagic` 双仓架构分层**（含 `70S2A3 × 90JP` AI 假人生态 `bot_ecosystem_*.go` 与 `BotPartyAI.dll` `BPA1` v2 `0x7F31` 原生组队协议）；
+> 2. **游戏内常见 Bug 现象 → Opcode (`CmdPacket`) / Go & C++ 源码文件 / MariaDB 表 速查矩阵**；
+> 3. **五大底层技术红线**（Go 1.27 `database/sql` `-tags go127_sql_bypass -ldflags="-checklinkname=0"` 死锁防护、`mode0CacheMu` 等单会话 `eventloop` 不可重入叶锁纪律、任务 3×9-bit 触发器与 `op34` 禁止同会话重复回执、邮件 `class0/0x61` `[creature]` +5B 行宽契约、32 位 `BotPartyAI.cpp` MSVC x86 Hook 安全）；
+> 4. **线上有人游玩时的零打扰只读排障铁律、靶向测试命令与公开仓库脱敏自检清单**。
+
+---
+
 ## 2026-11-15 日常 CI 精简为持续工作约定
 
 日常修复选择相关包，bridge指定明确 `--run`，默认Go缓存；数据库/PVF、外部状态、时间或并发复现需新执行时才fresh。保留受影响调用方、list/test/vet、边界、依赖及完整Linux正式构建；纯文档/工具按自身范围检查。主干累计后审查新增diff，只补受影响验证；新quick声明绑定当前精确SHA并引用未变证据。必要检查通过且无新变更/失败/未决疑点时，不继续无理由重复或扩大。full/race按影响使用；prepare不重复贡献测试。入口、参数与证据规则见 [本地验证与精简发布载荷](Docs/LOCAL_CICD.md)。本条替代更早日常强制无缓存全量、主干任意前进就全量重测的做法。

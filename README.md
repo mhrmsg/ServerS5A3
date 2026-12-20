@@ -8,7 +8,7 @@
 
 面向 `official-24.9` 客户端的 DNF90 Go 游戏服务端：在 Linux 容器环境中运行游戏服务与 MariaDB 存档，支持 Windows 玩家通过登录器连接。
 
-[构建与部署指南](Docs/BUILD_AND_DEPLOY.md) ｜ [Docker 运行配置包必读](Docs/DOCKER_RUNTIME_REFERENCE.md) ｜ [常见假 BUG 速查](#常见假-bug-与运行开关速查) ｜ [120 频道表必读](Docs/CHANNEL_TABLE_DEPLOYMENT.md) ｜ [V221 公开双版本累计包（2026-12-17）](https://github.com/Cec1c/ServerS5A3/releases/tag/client-v221-public-dual-release-20261217)
+[构建与部署指南](Docs/BUILD_AND_DEPLOY.md) ｜ [AI 架构与修 Bug 手册](Docs/AI_AGENT_BUGFIX_GUIDE.md) ｜ [Docker 运行配置包必读](Docs/DOCKER_RUNTIME_REFERENCE.md) ｜ [常见假 BUG 速查](#常见假-bug-与运行开关速查) ｜ [120 频道表必读](Docs/CHANNEL_TABLE_DEPLOYMENT.md) ｜ [V221 公开双版本累计包（2026-12-17）](https://github.com/Cec1c/ServerS5A3/releases/tag/client-v221-public-dual-release-20261217)
 
 [PurpleMagic 登录器与 GM](https://github.com/Cec1c/PurpleMagic) ｜ [报告问题](https://github.com/Cec1c/ServerS5A3/issues/new/choose) ｜ [参与贡献](CONTRIBUTING.md)
 
@@ -176,6 +176,7 @@ python3 -m unittest discover -s deploy/docker -p "test_*.py" -v
 
 | 任务场景 | 文档入口 |
 | --- | --- |
+| AI 编程助手快速理解双仓架构、协议深坑与排障修 Bug | [AI Agent 架构理解与 Bug 修复手册](Docs/AI_AGENT_BUGFIX_GUIDE.md) · [`AGENTS.md`](AGENTS.md) |
 | 最新双版本累计客户端（V220 强化直播 + 超时空防闪退 + 名望） | [V220 双版本部署说明](Docs/PUBLIC_DUAL_CLIENT_RELEASE_20261217_V221.md) · [`resource-recipes/20261212-v220-upgrade-room-fiendwar/`](resource-recipes/20261212-v220-upgrade-room-fiendwar/) |
 | V219 新版名望与只读排行端口说明 | [V219 双版本部署说明](Docs/PUBLIC_DUAL_CLIENT_RELEASE_20261212_V219.md) · [`resource-recipes/20261212-fame-v219/`](resource-recipes/20261212-fame-v219/) |
 | 从零搭建测试服 / 复制许愿词给 Agent | [《大肥鱼也能看得明白的构建与部署说明》](Docs/BUILD_AND_DEPLOY.md) |
