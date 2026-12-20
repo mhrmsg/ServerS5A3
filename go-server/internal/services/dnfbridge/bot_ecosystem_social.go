@@ -498,6 +498,7 @@ func (s *Service) handleWhisperToVirtualBot(
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
+		defer recoverBotGoroutine(s, "whisper-reply")
 		replyText := rt.generateBotSocialReply(sourceID, source.Name, bot, userText, false)
 		replyBytes := encodeBotChatGB18030(replyText, 235)
 		if len(replyBytes) == 0 {
@@ -575,6 +576,7 @@ func (s *Service) onHumanAreaChatCommitted(session *gameSession, sourceID uint16
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
+		defer recoverBotGoroutine(s, "area-chat-reply")
 		reply := rt.generateBotSocialReply(sourceID, playerName, speaker, text, false)
 		delay := time.Duration(1200+rand.IntN(1200)) * time.Millisecond
 		if testing.Testing() {
@@ -605,6 +607,7 @@ func (s *Service) onHumanMegaphoneCommitted(playerName string, rawMsg []byte) {
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
+		defer recoverBotGoroutine(s, "megaphone-reply")
 		reply := rt.generateBotSocialReply(0, playerName, speaker, text, true)
 		select {
 		case <-rt.ctx.Done():

@@ -388,6 +388,7 @@ func (s *Service) handleVirtualBotPeerRequest(
 		}
 		mode := parsed.Mode
 		go func() {
+			defer recoverBotGoroutine(s, "disjoint-invite-reply")
 			time.Sleep(120 * time.Millisecond)
 			_ = s.sendBoundPeerFrame(sourceIdentity, 10, 1, []byte{0, 19, mode})
 			if rt != nil {
@@ -440,6 +441,7 @@ func (s *Service) handleVirtualBotPeerRequest(
 	mode := parsed.Mode
 	val0 := parsed.Value0
 	go func() {
+		defer recoverBotGoroutine(s, "bot-party-accept")
 		time.Sleep(delay)
 		req, ok := manager.ConsumePeerRequest(
 			targetIdentity.character, targetIdentity.generation,
@@ -579,6 +581,7 @@ func (s *Service) onHumanPartyChatWithBots(session *gameSession, state party.Run
 	chosen := botMembers[rand.IntN(len(botMembers))]
 	senderID := session.selectedCharacterID
 	go func() {
+		defer recoverBotGoroutine(s, "bot-party-chat-reply")
 		reply := rt.generateBotSocialReply(senderID, senderName, chosen, msg, false)
 		if strings.TrimSpace(reply) == "" {
 			return
@@ -925,6 +928,7 @@ func (s *Service) onHumanTownAreaChangedFollowBots(session *gameSession, townID,
 	px := uint16(max(60, int(posX)))
 	py := uint16(max(60, int(posY)))
 	go func() {
+		defer recoverBotGoroutine(s, "bot-party-area-follow")
 		time.Sleep(180 * time.Millisecond)
 		slotIdx := 0
 		for _, m := range snap.Members {
@@ -972,6 +976,16 @@ func (s *Service) stashPartyBotsBeforeDungeonSelect(session *gameSession, source
 		}
 	}
 	if len(botMembers) == 0 {
+		if humanCount >= 2 {
+			// Pure multi-human party entering a dungeon: purge any stale solo stashed
+			// companions left behind from an earlier ESC-cancelled dungeon selector so
+			// old AI bots never spawn or clear CParty inside a human-only party run.
+			rt.mu.Lock()
+			for _, m := range snap.Members {
+				delete(rt.stashedPartyCompanions, m.UserID)
+			}
+			rt.mu.Unlock()
+		}
 		return
 	}
 
@@ -1230,6 +1244,7 @@ func (s *Service) restorePartyBotsOnTownReturn(session *gameSession) {
 			"rejoined_bots", rejoined)
 		greet := botPartyReturnGreetings[rand.IntN(len(botPartyReturnGreetings))]
 		go func() {
+			defer recoverBotGoroutine(s, "bot-party-return-greet")
 			time.Sleep(350 * time.Millisecond)
 			s.sendBotPartyChatLine(leaderID, firstBotName, greet)
 		}()
@@ -1377,6 +1392,7 @@ func (rt *botEcosystemRuntime) quickAssembleBotPartyForSession(session *gameSess
 	s.syncVirtualBotPartyUIDsToMembers(leaderID)
 	firstBot := joinedNames[0]
 	go func() {
+		defer recoverBotGoroutine(s, "bot-party-join-greet")
 		time.Sleep(250 * time.Millisecond)
 		s.sendBotPartyChatLine(leaderID, firstBot, botPartyJoinGreetings[rand.IntN(len(botPartyJoinGreetings))])
 	}()

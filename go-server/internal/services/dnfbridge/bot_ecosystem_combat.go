@@ -201,6 +201,7 @@ func (s *Service) onBotCompanionSummoned(session *gameSession, itemID uint32, ap
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
+		defer recoverBotGoroutine(s, "summon-companion-callout")
 		ctx, cancel := context.WithTimeout(rt.ctx, 6*time.Second)
 		defer cancel()
 
@@ -252,6 +253,7 @@ func (s *Service) onBotDungeonCleared(session *gameSession, dungeonID int64, cle
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
+		defer recoverBotGoroutine(s, "dungeon-cleared-reward")
 		ctx, cancel := context.WithTimeout(rt.ctx, 10*time.Second)
 		defer cancel()
 
@@ -481,6 +483,7 @@ func (s *Service) onBotPVPPracticeCompleted(member *currentPVPMember) {
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
+		defer recoverBotGoroutine(s, "pvp-elo-reward")
 		ctx, cancel := context.WithTimeout(rt.ctx, 6*time.Second)
 		defer cancel()
 

@@ -851,6 +851,7 @@ func planFinishQuestClear(catalog *Catalog, record *dnfrepo.QuestRecord, questID
 	// Accept that terminal state only when every unresolved PVF child belongs to
 	// this parent and is durably active at exactly zero progress.
 	children := make([]finishTerminalChild, 0, len(definition.IntData))
+	nonZeroChildren := 0
 	for _, childID := range definition.IntData {
 		if childID <= 0 {
 			continue
@@ -861,8 +862,14 @@ func planFinishQuestClear(catalog *Catalog, record *dnfrepo.QuestRecord, questID
 		childDefinition, childKnown := catalog.Find(childID)
 		childState, childField, stateKnown := mutableQuestState(record, childID)
 		if !childKnown || childDefinition.MainQuestID != questID || !stateKnown ||
-			!isActiveQuestStatus(childState.Status) || childState.ProgressValue != 0 {
+			!isActiveQuestStatus(childState.Status) || !canDirectZeroSubObjective(childDefinition, childState) {
 			return finishQuestClearDecision{trigger: trigger, clear: true}
+		}
+		if childState.ProgressValue != 0 {
+			nonZeroChildren++
+			if nonZeroChildren > 1 {
+				return finishQuestClearDecision{trigger: trigger, clear: true}
+			}
 		}
 		children = append(children, finishTerminalChild{
 			questID: childID, definition: childDefinition, field: childField, state: childState,

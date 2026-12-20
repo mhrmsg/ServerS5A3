@@ -177,8 +177,17 @@ func (s *Service) startBotEcosystem(ctx context.Context) {
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
+		defer recoverBotGoroutine(s, "ecosystem-main-loop")
 		rt.run()
 	}()
+}
+
+func recoverBotGoroutine(s *Service, tag string) {
+	if r := recover(); r != nil {
+		if s != nil {
+			s.logWarn("bot-ecosystem-goroutine-panic-recovered", "tag", tag, "panic", fmt.Sprint(r))
+		}
+	}
 }
 
 func (s *Service) stopBotEcosystem() {
@@ -944,6 +953,7 @@ func (rt *botEcosystemRuntime) ensureBotAccountsAndCharacters(ctx context.Contex
 		go func() {
 			defer seedWG.Done()
 			defer func() { <-sem }()
+			defer recoverBotGoroutine(s, "seed-actor")
 			if err := seedOne(bot); err != nil {
 				s.logWarn("bot-ecosystem-seed-actor-failed", "char_id", bot.CharID, "name", bot.Name, "error", err)
 				return

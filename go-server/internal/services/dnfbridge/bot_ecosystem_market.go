@@ -418,6 +418,7 @@ func (rt *botEcosystemRuntime) triggerQuittingFlashSaleEvent() int {
 	rt.wg.Add(1)
 	go func(ids []uint64, itemIDs []int64, rivalBot *botManagedActor) {
 		defer rt.wg.Done()
+		defer recoverBotGoroutine(s, "market-crowd-buyout")
 		select {
 		case <-rt.ctx.Done():
 			return

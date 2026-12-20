@@ -59,7 +59,8 @@ func (c *Catalog) planLinkedObjectiveProgress(
 	requestedIsChild := c.linkedObjectiveQuestWithoutAssetSettlement(requested)
 	if requestedIsChild {
 		state, _, active := mutableQuestState(&plan.Record, requested.ID)
-		if !active || !isActiveQuestStatus(state.Status) || state.ProgressValue != 0 {
+		if !active || !isActiveQuestStatus(state.Status) ||
+			(state.ProgressValue != 0 && !(requireRequestedChild && canDirectZeroSubObjective(requested, state))) {
 			return plan, nil
 		}
 		parentID = requested.MainQuestID
@@ -107,7 +108,8 @@ func (c *Catalog) planLinkedObjectiveProgress(
 			continue
 		}
 		state, field, active := mutableQuestState(&plan.Record, childID)
-		if !active || !isActiveQuestStatus(state.Status) || state.ProgressValue != 0 {
+		if !active || !isActiveQuestStatus(state.Status) ||
+			(state.ProgressValue != 0 && !(requireRequestedChild && childID == questID && canDirectZeroSubObjective(child, state))) {
 			continue
 		}
 		state.Status = "completed"
@@ -198,4 +200,21 @@ func (c *Catalog) linkedObjectiveQuestWithoutAssetSettlement(definition Definiti
 
 func (c *Catalog) townLinkedObjectiveQuestWithoutAssetSettlement(definition Definition) bool {
 	return c.linkedObjectiveQuestWithoutAssetSettlement(definition) && townLinkedObjectiveQuest(definition)
+}
+
+func canDirectZeroSubObjective(definition Definition, state dnfrepo.QuestState) bool {
+	if state.ProgressValue == 0 {
+		return true
+	}
+	if state.ProgressValue != 1 {
+		return false
+	}
+	switch normalizeQuestTag(definition.Type) {
+	case "meet npc":
+		return len(definition.IntData) <= 1
+	case "look cinematic", "reach the range":
+		return true
+	default:
+		return false
+	}
 }
